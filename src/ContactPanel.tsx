@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { brl, Contact, CONTACT_FIELDS, displayName, formatPhone, getMe, listTags, Me, sb, Stage, Tag, tagStyle, timeLabel } from "./lib";
+import { Contact, CONTACT_FIELDS, displayName, formatCnpj, formatPhone, getMe, listTags, Me, sb, Stage, Tag, tagStyle, normalizeInstagram, normalizePhone } from "./lib";
 
 type Note = { id: number; body: string; author_email: string | null; created_at: string };
 
@@ -58,16 +58,20 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
   }
 
   if (!c) return <aside className="contact-panel muted pad">Carregando…</aside>;
-  const field = (key: keyof Contact, label: string, type = "text") => (
+  // clean: ajusta o texto digitado; devolve null para "vazio" ou uma mensagem de erro em { error }
+  const field = (key: keyof Contact, label: string, opts: { type?: string; placeholder?: string; clean?: (v: string) => string | null | { error: string }; show?: (v: string) => string } = {}) => (
     <label className="mini">{label}
-      <input type={type} defaultValue={(c[key] as string | number | null) ?? ""}
+      <input key={String(c[key] ?? "")} type={opts.type ?? "text"} placeholder={opts.placeholder} defaultValue={c[key] ? (opts.show ? opts.show(String(c[key])) : String(c[key])) : ""}
         onBlur={(e) => {
           const v = e.target.value.trim();
-          const val = type === "number" ? (v ? Number(v.replace(",", ".")) : null) : (v || null);
-          if (val !== (c[key] ?? null)) patch({ [key]: val } as Partial<Contact>);
+          const out = v ? (opts.clean ? opts.clean(v) : v) : null;
+          if (out && typeof out === "object") { setSaved(out.error); setTimeout(() => setSaved(null), 4000); return; }
+          if (out !== (c[key] ?? null)) patch({ [key]: out } as Partial<Contact>);
+          else e.target.value = out ? (opts.show ? opts.show(out as string) : (out as string)) : "";
         }} />
     </label>
   );
+  const since = c.created_at ? new Date(c.created_at).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
 
   return (
     <aside className="contact-panel">
@@ -78,7 +82,7 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
         </div>
         {onClose && <button className="icon" onClick={onClose} title="Fechar">✕</button>}
       </div>
-      <div className="muted small">{saved ?? (c.source ? `Origem: ${c.source}` : `Desde ${timeLabel(c.created_at ?? null)}`)}</div>
+      <div className="muted small">{saved ?? [since && `Desde ${since}`, c.source && `Origem: ${c.source}`].filter(Boolean).join(" · ")}</div>
 
       <label className="mini">Etapa do funil
         <select value={c.stage_id ?? ""} onChange={(e) => patch({ stage_id: Number(e.target.value) })}>
@@ -87,14 +91,22 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
       </label>
 
       <div className="grid-2">
-        {field("company", "Loja / empresa")}
-        {field("document", "CNPJ / CPF")}
+        {field("company", "Instagram da loja", { placeholder: "@loja", clean: normalizeInstagram })}
+        {field("document", "CNPJ", { placeholder: "00.000.000/0000-00", clean: (v) => {
+          const d = v.replace(/\D/g, "");
+          return d.length === 14 ? formatCnpj(d) : { error: "CNPJ precisa ter 14 dígitos." };
+        } })}
         {field("city", "Cidade")}
-        {field("state", "UF")}
-        {field("email", "E-mail", "email")}
-        {field("deal_value", "Valor do negócio (R$)", "number")}
+        {field("state", "UF", { clean: (v) => v.toUpperCase() })}
+        {field("email", "E-mail", { type: "email" })}
+        {field("alt_phone", "Outro WhatsApp", { type: "tel", placeholder: "(11) 90000-0000", show: formatPhone, clean: (v) => {
+          const n = normalizePhone(v);
+          return n ?? { error: "WhatsApp inválido. Use DDD + número." };
+        } })}
       </div>
-      {c.deal_value ? <div className="muted small">Valor: {brl(c.deal_value)}</div> : null}
+      {c.company?.startsWith("@") && (
+        <a className="small" href={`https://instagram.com/${c.company.slice(1)}`} target="_blank" rel="noreferrer">Ver {c.company} no Instagram ↗</a>
+      )}
 
       <div className="mini-title">Etiquetas</div>
       <div className="chips">

@@ -18,7 +18,8 @@ src/                     painel React + Vite (SPA), base "/mm-crm/"
   Social.tsx             Direct do Instagram + Messenger, comentários (responder, privado, ocultar), conexão das Páginas
   Agenda.tsx             conexão Google Agenda, disponibilidade, horários livres, agendamentos
   Equipe.tsx             usuários do painel e papel (admin/atendente)
-  ContactPanel.tsx       ficha: etapa, loja, CNPJ, cidade/UF, e-mail, valor, etiquetas, opt-in, bot, notas
+  ContactPanel.tsx       ficha: etapa, @ do Instagram da loja (coluna company), CNPJ, cidade/UF, e-mail, outro WhatsApp (alt_phone),
+                         etiquetas, opt-in, bot, notas. Valor do negócio saiu das telas (coluna deal_value continua no banco)
   Crm.tsx                funil (kanban arrastável) / lista, KPIs, filtros, importação de CSV
   Disparos.tsx           campanhas (lista, relatório ao vivo, pausar/retomar/cancelar), nova campanha, modelos
   Numeros.tsx            Embedded Signup (coexistência ou número novo) + gestão dos números

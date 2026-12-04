@@ -77,7 +77,7 @@ function ContactsTab({ tags, lists, reloadLists, me }: { tags: Tag[]; lists: Con
     const q = f.q.trim().toLowerCase(), qd = q.replace(/\D/g, "");
     const now = Date.now();
     return contacts.filter((c) => {
-      if (q && !(displayName(c).toLowerCase().includes(q) || (qd && c.wa_id.includes(qd)) || (c.company ?? "").toLowerCase().includes(q) ||
+      if (q && !(displayName(c).toLowerCase().includes(q) || (qd && (c.wa_id.includes(qd) || (c.alt_phone ?? "").includes(qd))) || (c.company ?? "").toLowerCase().includes(q) ||
                  (c.city ?? "").toLowerCase().includes(q) || (c.email ?? "").toLowerCase().includes(q) || (c.document ?? "").includes(q))) return false;
       const ct = c.tags ?? [];
       if (f.noTag && ct.length) return false;
@@ -137,8 +137,8 @@ function ContactsTab({ tags, lists, reloadLists, me }: { tags: Tag[]; lists: Con
   function exportCsv() {
     const rows = filtered.filter((c) => !sel.size || sel.has(c.wa_id));
     downloadCsv(`contatos-${new Date().toISOString().slice(0, 10)}.csv`, [
-      ["telefone", "nome", "empresa", "cnpj", "email", "cidade", "uf", "etapa", "etiquetas", "aceita promocoes", "ultima mensagem"],
-      ...rows.map((c) => [c.wa_id, displayName(c), c.company, c.document, c.email, c.city, c.state,
+      ["telefone", "nome", "instagram", "cnpj", "email", "cidade", "uf", "outro whatsapp", "etapa", "etiquetas", "aceita promocoes", "ultima mensagem"],
+      ...rows.map((c) => [c.wa_id, displayName(c), c.company, c.document, c.email, c.city, c.state, c.alt_phone,
         stages.find((s) => s.id === c.stage_id)?.name, (c.tags ?? []).join(", "),
         c.opted_out ? "saiu" : c.marketing_opt_in ? "sim" : "nao", c.last_message_at ? new Date(c.last_message_at).toLocaleString("pt-BR") : ""]),
     ]);
@@ -150,7 +150,7 @@ function ContactsTab({ tags, lists, reloadLists, me }: { tags: Tag[]; lists: Con
     <div className="crm-layout embedded">
       <div className="crm-page">
         <div className="filters">
-          <input placeholder="Buscar nome, número, loja, cidade, e-mail ou CNPJ" value={f.q} onChange={(e) => set({ q: e.target.value })} />
+          <input placeholder="Buscar nome, número, @ da loja, cidade, e-mail ou CNPJ" value={f.q} onChange={(e) => set({ q: e.target.value })} />
           <select value={f.stage} onChange={(e) => set({ stage: e.target.value ? Number(e.target.value) : "" })}>
             <option value="">Todas as etapas</option>
             {stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -210,7 +210,7 @@ function ContactsTab({ tags, lists, reloadLists, me }: { tags: Tag[]; lists: Con
           <table className="table">
             <thead><tr>
               <th className="check"><input type="checkbox" checked={allSelected} onChange={toggleAll} title="Selecionar todos os filtrados" /></th>
-              <th>Contato</th><th>Loja</th><th>Cidade</th><th>Etapa</th><th>Etiquetas</th><th>Promoções</th><th>Última msg</th>
+              <th>Contato</th><th>Instagram</th><th>Cidade</th><th>Etapa</th><th>Etiquetas</th><th>Promoções</th><th>Última msg</th>
             </tr></thead>
             <tbody>
               {filtered.slice(0, limit).map((c) => {
@@ -508,7 +508,7 @@ function ListDetail({ list, onBack, tags }: { list: ContactList; onBack: () => v
       <div className="card table-card">
         <input placeholder="Buscar na lista" value={q} onChange={(e) => setQ(e.target.value)} />
         <table className="table static">
-          <thead><tr><th>Contato</th><th>Loja</th><th>Etiquetas</th><th>Promoções</th><th>Adicionado</th><th></th></tr></thead>
+          <thead><tr><th>Contato</th><th>Instagram</th><th>Etiquetas</th><th>Promoções</th><th>Adicionado</th><th></th></tr></thead>
           <tbody>
             {shown.slice(0, 1000).map((c) => (
               <tr key={c.wa_id}>

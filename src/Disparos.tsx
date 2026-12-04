@@ -271,7 +271,7 @@ function NewCampaign({ numbers, templates, onCreated, onGoTemplates, preset }: {
 
   const rendered = body.replace(/\{\{(\d+)\}\}/g, (_: string, n: string) => {
     const v = bodyVars[Number(n) - 1] || `{{${n}}}`;
-    return v.split("{{nome_completo}}").join("Maria Souza").split("{{nome}}").join("Maria").split("{{empresa}}").join("Loja Exemplo").split("{{cidade}}").join("Campinas");
+    return v.split("{{nome_completo}}").join("Maria Souza").split("{{nome}}").join("Maria").split("{{empresa}}").join("@lojaexemplo").split("{{cidade}}").join("Campinas");
   });
 
   async function create(e: FormEvent) {
@@ -332,7 +332,7 @@ function NewCampaign({ numbers, templates, onCreated, onGoTemplates, preset }: {
               <input value={v} onChange={(e) => setBodyVars(bodyVars.map((x, j) => j === i ? e.target.value : x))} />
             </label>
           ))}
-          {nVars > 0 && <p className="muted small">Use <code>{"{{nome}}"}</code>, <code>{"{{empresa}}"}</code> ou <code>{"{{cidade}}"}</code> para personalizar com os dados do CRM, ou escreva um texto fixo.</p>}
+          {nVars > 0 && <p className="muted small">Use <code>{"{{nome}}"}</code>, <code>{"{{empresa}}"}</code> (@ da loja) ou <code>{"{{cidade}}"}</code> para personalizar com os dados do CRM, ou escreva um texto fixo.</p>}
           {tpl?.category === "MARKETING" && !/sair|parar|descadastr/i.test(body + JSON.stringify(tpl.components)) &&
             <div className="alert warn small">Dica: modelos de marketing com opção de descadastro ("Responda SAIR…" ou botão "Parar promoções") reduzem bloqueios e protegem a qualidade do número.</div>}
         </div>

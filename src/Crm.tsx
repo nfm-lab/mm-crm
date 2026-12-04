@@ -1,6 +1,6 @@
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import ContactPanel from "./ContactPanel";
-import { brl, Contact, CONTACT_FIELDS, displayName, formatPhone, getMe, listStages, listTags, normalizePhone, sb, Stage, Tag, timeLabel } from "./lib";
+import { Contact, CONTACT_FIELDS, displayName, formatPhone, getMe, listStages, listTags, normalizeInstagram, normalizePhone, sb, Stage, Tag, timeLabel } from "./lib";
 
 type View = "funil" | "lista";
 
@@ -55,7 +55,7 @@ export default function Crm() {
     total: contacts.length,
     optIn: contacts.filter((c) => c.marketing_opt_in && !c.opted_out).length,
     clientes: won ? contacts.filter((c) => c.stage_id === won.id).length : 0,
-    pipeline: contacts.filter((c) => !stages.find((s) => s.id === c.stage_id)?.is_lost).reduce((n, c) => n + (c.deal_value ?? 0), 0),
+    novos: contacts.filter((c) => c.created_at && Date.now() - new Date(c.created_at).getTime() < 30 * 86400_000).length,
   };
 
   return (
@@ -79,11 +79,11 @@ export default function Crm() {
           <div className="kpi"><span>Contatos</span><b>{stats.total}</b></div>
           <div className="kpi"><span>Aceitam promoções</span><b>{stats.optIn}</b></div>
           <div className="kpi"><span>Clientes</span><b>{stats.clientes}</b></div>
-          <div className="kpi"><span>Em negociação</span><b>{brl(stats.pipeline)}</b></div>
+          <div className="kpi"><span>Novos (30 dias)</span><b>{stats.novos}</b></div>
         </div>
 
         <div className="filters">
-          <input placeholder="Buscar nome, número, loja ou cidade" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input placeholder="Buscar nome, número, @ da loja ou cidade" value={search} onChange={(e) => setSearch(e.target.value)} />
           <select value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}>
             <option value="">Todas as etiquetas</option>
             {allTags.map((t) => <option key={t} value={t}>{t}</option>)}
@@ -107,7 +107,6 @@ export default function Crm() {
                   <div className="column-head" style={{ borderColor: s.color }}>
                     <b>{s.name}</b><span className="count">{cards.length}</span>
                   </div>
-                  <div className="muted small col-sum">{brl(cards.reduce((n, c) => n + (c.deal_value ?? 0), 0))}</div>
                   <div className="cards">
                     {cards.map((c) => (
                       <div key={c.wa_id} className="kcard" draggable
@@ -120,7 +119,6 @@ export default function Crm() {
                           <span>{timeLabel(c.last_message_at)}</span>
                         </div>
                         <div className="chips">
-                          {c.deal_value ? <span className="chip money">{brl(c.deal_value)}</span> : null}
                           {c.opted_out ? <span className="chip red">saiu</span> : c.marketing_opt_in ? <span className="chip green">opt-in</span> : null}
                           {(c.tags ?? []).slice(0, 3).map((t) => <span key={t} className="chip">{t}</span>)}
                         </div>
@@ -134,7 +132,7 @@ export default function Crm() {
         ) : (
           <div className="card table-card">
             <table className="table">
-              <thead><tr><th>Contato</th><th>Loja</th><th>Cidade</th><th>Etapa</th><th>Etiquetas</th><th>Promoções</th><th>Última msg</th></tr></thead>
+              <thead><tr><th>Contato</th><th>Instagram</th><th>Cidade</th><th>Etapa</th><th>Etiquetas</th><th>Promoções</th><th>Última msg</th></tr></thead>
               <tbody>
                 {filtered.map((c) => {
                   const st = stages.find((s) => s.id === c.stage_id);
@@ -194,7 +192,7 @@ function parseCsv(text: string): string[][] {
 const COLS: Record<string, string[]> = {
   phone: ["telefone", "celular", "whatsapp", "phone", "fone", "numero", "número"],
   name: ["nome", "name", "contato"],
-  company: ["empresa", "loja", "razao social", "razão social", "company"],
+  company: ["instagram", "instagram da loja", "@", "loja", "empresa", "company"],
   email: ["email", "e-mail"],
   city: ["cidade", "city"],
   state: ["uf", "estado", "state"],
@@ -237,13 +235,14 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
       const wa_id = normalizePhone(r[phoneCol] ?? "");
       if (!wa_id) { invalid++; continue; }
       const get = (k: string) => { const i = idx(k); return i >= 0 ? (r[i] ?? "").trim() || null : null; };
+      const insta = get("company");
       let tags = [tag.trim().toLowerCase(), ...((get("tags") ?? "").split(/[,|]/).map((t) => t.trim().toLowerCase()))].filter(Boolean);
       if (!admin) { // atendentes só usam etiquetas do catálogo
         tags.filter((t) => !known.has(t)).forEach((t) => ignoredTags.add(t));
         tags = tags.filter((t) => known.has(t));
       }
       records.push({
-        wa_id, saved_name: get("name"), company: get("company"), email: get("email"), city: get("city"),
+        wa_id, saved_name: get("name"), company: insta ? normalizeInstagram(insta) : null, email: get("email"), city: get("city"),
         state: get("state"), document: get("document"), tags: [...new Set(tags)], source: "importação", updated_at: now,
         ...(stageId ? { stage_id: stageId } : {}),
         ...(optIn ? { marketing_opt_in: true, opt_in_at: now, opt_in_source: "importação" } : {}),
@@ -262,7 +261,7 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
     <div className="modal-bg" onClick={onClose}>
       <div className="modal card" onClick={(e) => e.stopPropagation()}>
         <div className="row"><h2>Importar contatos</h2><button className="icon" onClick={onClose}>✕</button></div>
-        <p className="muted small">Planilha CSV (exporte do Excel/Google Sheets). Colunas reconhecidas: <b>telefone</b> (obrigatória), nome, empresa/loja, email, cidade, uf, cnpj, etiquetas.</p>
+        <p className="muted small">Planilha CSV (exporte do Excel/Google Sheets). Colunas reconhecidas: <b>telefone</b> (obrigatória), nome, instagram (@ da loja), email, cidade, uf, cnpj, etiquetas.</p>
         <input type="file" accept=".csv,text/csv" onChange={onFile} />
         {rows.length > 0 && (
           phoneCol < 0

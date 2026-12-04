@@ -21,6 +21,7 @@ export type Contact = {
   city?: string | null;
   state?: string | null;
   deal_value?: number | null;
+  alt_phone?: string | null;
   owner_email?: string | null;
   marketing_opt_in?: boolean;
   opt_in_at?: string | null;
@@ -31,7 +32,7 @@ export type Contact = {
 };
 
 export const CONTACT_FIELDS =
-  "wa_id, name, saved_name, first_name, tags, bot_enabled, last_message_at, stage_id, email, company, document, city, state, deal_value, owner_email, marketing_opt_in, opt_in_at, opt_in_source, opted_out, source, created_at";
+  "wa_id, name, saved_name, first_name, tags, bot_enabled, last_message_at, stage_id, email, company, document, city, state, deal_value, owner_email, marketing_opt_in, opt_in_at, opt_in_source, opted_out, source, alt_phone, created_at";
 
 export type Stage = { id: number; name: string; color: string; position: number; is_won: boolean; is_lost: boolean };
 
@@ -121,6 +122,18 @@ export async function callFn<T = any>(name: string, body: unknown): Promise<T> {
     throw new Error(typeof err === "string" ? err : err?.message ?? `Erro ${res.status}`);
   }
   return out as T;
+}
+
+/** "@loja", "loja" ou link do Instagram → "@loja" */
+export function normalizeInstagram(raw: string): string | null {
+  const m = raw.trim().replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?#].*$/, "").replace(/^@+/, "").replace(/\s+/g, "").toLowerCase();
+  return m ? `@${m}` : null;
+}
+
+/** 14 dígitos → 00.000.000/0000-00 (outros valores voltam como digitados) */
+export function formatCnpj(raw: string): string {
+  const d = raw.replace(/\D/g, "");
+  return d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5") : raw.trim();
 }
 
 export const displayName = (c: Contact) => c.saved_name || c.name || formatPhone(c.wa_id);

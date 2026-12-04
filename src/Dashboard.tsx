@@ -61,7 +61,7 @@ export default function Dashboard({ go }: { go: (page: string) => void }) {
             <Kpi label="Tempo de resposta (mediana)" value={minutes(d.service.median_response_min)} hint={`${pct(d.service.answered, d.service.turns)} respondidas em 24h`} />
             <Kpi label="Novos contatos" value={n(d.contacts.new)} hint={`${n(d.contacts.total)} no total`} />
             <Kpi label="Aceitam promoções" value={n(d.contacts.opt_in)} hint={`${pct(d.contacts.opt_in, d.contacts.total)} da base · ${n(d.contacts.opted_out)} saíram`} />
-            <Kpi label="Em negociação" value={brl(d.contacts.pipeline_value)} hint="soma dos valores fora de “Perdido”" />
+            <Kpi label="Clientes" value={n(d.stages.filter((s) => s.is_won).reduce((a, s) => a + s.count, 0))} hint="na etapa de cliente do funil" />
           </div>
 
           <div className="card">
@@ -72,7 +72,7 @@ export default function Dashboard({ go }: { go: (page: string) => void }) {
           <div className="dash-grid">
             <div className="card">
               <div className="row"><h2>Funil</h2><button className="link" onClick={() => go("crm")}>abrir CRM</button></div>
-              <HBars rows={d.stages.map((s) => ({ label: s.name, value: s.count, color: s.color, extra: s.value ? brl(s.value) : undefined }))} />
+              <HBars rows={d.stages.map((s) => ({ label: s.name, value: s.count, color: s.color }))} />
             </div>
 
             <div className="card">
