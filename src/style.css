@@ -226,3 +226,6 @@ label.mini input, label.mini select { font-weight: 400; color: var(--text); }
   .connect-card .option { flex-direction: column; align-items: stretch; }
   .sticky { position: static; }
 }
+.filters select { width: auto; min-width: 170px; }
+.chips input, .chip-add input, .grid-2 select { width: 100%; }
+.list-head select { width: 100%; margin-top: 8px; }

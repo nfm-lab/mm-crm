@@ -38,7 +38,12 @@ function App() {
     sb.rpc("is_crm_user").then(({ data }) => setAllowed(!!data));
   }, [session]);
 
-  useEffect(() => { location.hash = page; }, [page]);
+  useEffect(() => { if (location.hash.replace("#", "") !== page) location.hash = page; }, [page]);
+  useEffect(() => {
+    const on = () => { const h = location.hash.replace("#", "") as Page; if (PAGES.some((p) => p.id === h)) setPage(h); };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
 
   if (session === undefined) return <div className="center muted">Carregando…</div>;
   if (!session) return <Login />;
