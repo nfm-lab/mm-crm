@@ -9,10 +9,10 @@ type Tab = "direct" | "comentarios" | "contas";
 
 // Se o app usar "Login do Facebook para Empresas", coloque aqui o ID da configuração com as permissões abaixo.
 const SOCIAL_CONFIG_ID = "";
-// Só permissões disponíveis no app WPUB. pages_read_engagement, pages_manage_engagement e pages_read_user_content
-// não estão liberadas no app (a Meta mostra "Invalid Scopes"); sem elas, comentários da Página do Facebook
-// não são lidos/respondidos pela API — DMs do Messenger/Instagram e comentários do Instagram funcionam.
-const SCOPES = ["pages_show_list", "pages_manage_metadata", "pages_messaging",
+// Só permissões adicionadas ao app WPUB. pages_read_engagement foi adicionada em 04/12 (exigida para mensagens do
+// Instagram). pages_manage_engagement e pages_read_user_content ainda não estão no app ("Invalid Scopes"):
+// sem elas, comentários da Página do Facebook não são respondidos pela API.
+const SCOPES = ["pages_show_list", "pages_manage_metadata", "pages_messaging", "pages_read_engagement",
   "instagram_basic", "instagram_manage_messages", "instagram_manage_comments", "business_management"];
 const WINDOW_MS = 24 * 3600_000;
 const CH_ICON: Record<string, string> = { instagram: "📸", messenger: "💬", facebook: "📘" };
