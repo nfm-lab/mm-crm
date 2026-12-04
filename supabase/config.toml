@@ -1,8 +1,5 @@
 project_id = "utkdcbtjmkedpucjnbuz"
 
+# A Meta chama o webhook sem JWT; a autenticidade é conferida pela assinatura HMAC (WA_APP_SECRET).
 [functions.whatsapp-webhook]
-verify_jwt = false
-
-# As demais funções validam o usuário dentro do código (crmUser) ou pela chave de serviço.
-[functions.campaign-run]
 verify_jwt = false
