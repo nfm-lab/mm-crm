@@ -104,3 +104,16 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Pedir confirmação antes de enviar mensagens em nome da usuária (WhatsApp, suporte Meta, e-mail), aceitar termos,
   disparar campanhas reais ou fazer ações irreversíveis/destrutivas no banco.
 - Commits terminam com as linhas de coautoria que a sessão indicar.
+
+## Próximos passos (anotado em 04/12/2026, antes da viagem da Natalia)
+
+Guia completo do App Review: https://claude.ai/artifact/GJNES1eBCm6SjSm39GhUjL
+1. Fazer uma mensagem de teste chegar ao CRM (Instagram/Messenger). Hoje a Meta não faz nenhum POST no webhook (só os GETs de verificação). Assinaturas do app e das Páginas conferidas via API: estão certas.
+2. Domínio próprio da MetaMarketing: comprar, verificar no portfólio MetaMarketing (Configurações → Domínios) e, se quiser, apontar o painel para ele.
+3. Trocar no app WPUB tudo que usa umabala.com.br / nfm-lab.github.io: URL da política de privacidade, exclusão de dados, termos, Domínios do app, plataforma Site, domínios do JS SDK.
+4. Publicar no domínio da MetaMarketing: política de privacidade do MM CRM, página de exclusão de dados e termos de uso.
+5. Criar o usuário revisor no painel (Equipe); a senha é criada pela Natalia.
+6. Gravar os 3 vídeos (Instagram, Messenger, WhatsApp) e enviar o App Review com as 9 permissões + Human Agent.
+7. Criar o primeiro modelo de marketing e testar um disparo; preencher a base do bot e ligá-lo.
+8. Decidir se a Página "Qual é o Rolê SP" fica conectada ao CRM; apagar a função token-owner-check (diagnóstico desativado).
+9. Acompanhar o recurso da BM Uma Bala (caso 40324533747191663) para liberar a coexistência do número da Erica.
