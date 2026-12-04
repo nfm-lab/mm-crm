@@ -93,7 +93,7 @@ export async function handleSocialWebhook(body: any) {
             body: v.text ?? null, direction: own ? "out" : "in", sent_by: own ? "app" : null,
             created_at: iso(entry.time), payload: v,
           });
-          if (v.media?.id && !own) fillMedia(acc, v.media.id).catch(() => {});
+          if (v.media?.id && !own) await fillMedia(acc, v.media.id).catch(() => {});
         }
         if (!isIg && ch.field === "feed" && v.item === "comment") {
           if (v.verb === "remove") { await db.from("social_comments").update({ hidden: true }).eq("id", v.comment_id); continue; }
