@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { callFn, Contact, displayName, formatPhone, Message, sb, timeLabel } from "./lib";
+import ContactPanel from "./ContactPanel";
+import { BusinessNumber, callFn, Contact, displayName, formatPhone, listNumbers, listStages, Message, sb, Stage, timeLabel } from "./lib";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -18,6 +19,7 @@ function senderLabel(m: Message) {
   if (m.direction === "in") return null;
   if (m.sent_by === "bot") return "🤖 Bot";
   if (m.sent_by?.startsWith("agent:")) return `👤 ${m.sent_by.slice(6).split("@")[0]}`;
+  if (m.sent_by?.startsWith("campaign:")) return "📣 Disparo";
   if (m.source === "app") return "📱 App do celular";
   if (m.source === "history") return "Histórico";
   return null;
@@ -31,13 +33,17 @@ export default function Conversas() {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stages, setStages] = useState<Stage[]>([]);
+  const [numbers, setNumbers] = useState<BusinessNumber[]>([]);
+  const [showPanel, setShowPanel] = useState(true);
+  const [stageFilter, setStageFilter] = useState<number | "">("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
 
   async function loadContacts() {
     const { data } = await sb.from("wa_contacts")
-      .select("wa_id, name, saved_name, tags, bot_enabled, last_message_at")
+      .select("wa_id, name, saved_name, tags, bot_enabled, last_message_at, stage_id, company, opted_out")
       .order("last_message_at", { ascending: false, nullsFirst: false }).limit(500);
     setContacts((data ?? []) as Contact[]);
   }
@@ -50,6 +56,8 @@ export default function Conversas() {
   }
 
   useEffect(() => {
+    listStages().then(setStages);
+    listNumbers().then(setNumbers);
     loadContacts();
     const ch = sb.channel("crm")
       .on("postgres_changes", { event: "*", schema: "public", table: "wa_contacts" }, () => loadContacts())
@@ -77,9 +85,9 @@ export default function Conversas() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter((c) => displayName(c).toLowerCase().includes(q) || c.wa_id.includes(q.replace(/\D/g, "") || "§"));
-  }, [contacts, search]);
+    return contacts.filter((c) => (!stageFilter || c.stage_id === stageFilter) &&
+      (!q || displayName(c).toLowerCase().includes(q) || (c.company ?? "").toLowerCase().includes(q) || c.wa_id.includes(q.replace(/\D/g, "") || "§")));
+  }, [contacts, search, stageFilter]);
 
   const contact = contacts.find((c) => c.wa_id === selected) ?? null;
   const lastInbound = [...messages].reverse().find((m) => m.direction === "in");
@@ -108,11 +116,15 @@ export default function Conversas() {
   }
 
   return (
-    <div className={selected ? "chat-layout has-selected" : "chat-layout"}>
+    <div className={`chat-layout${selected ? " has-selected" : ""}${selected && showPanel ? " with-panel" : ""}`}>
       <aside className="contact-list">
         <div className="list-head">
           <h2>Conversas</h2>
-          <input placeholder="Buscar nome ou número" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input placeholder="Buscar nome, loja ou número" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <select value={stageFilter} onChange={(e) => setStageFilter(e.target.value ? Number(e.target.value) : "")}>
+            <option value="">Todas as etapas</option>
+            {stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
         </div>
         <div className="scroll">
           {filtered.length === 0 && <p className="muted pad">Nenhuma conversa ainda.</p>}
@@ -125,8 +137,9 @@ export default function Conversas() {
                   <span className="muted small">{timeLabel(c.last_message_at)}</span>
                 </div>
                 <div className="row">
-                  <span className="muted small">{formatPhone(c.wa_id)}</span>
+                  <span className="muted small ellipsis">{c.company ?? formatPhone(c.wa_id)}</span>
                   <span>
+                    {(() => { const st = stages.find((s) => s.id === c.stage_id); return st ? <span className="badge" style={{ background: st.color + "22", color: st.color }}>{st.name}</span> : null; })()}
                     {c.tags?.includes("humano") && <span className="badge warn">humano</span>}
                     {!c.bot_enabled && !c.tags?.includes("humano") && <span className="badge">bot off</span>}
                   </span>
@@ -152,13 +165,14 @@ export default function Conversas() {
                 <input type="checkbox" checked={contact.bot_enabled} onChange={toggleBot} />
                 <span>Bot {contact.bot_enabled ? "ligado" : "desligado"}</span>
               </label>
+              <button className="btn small-btn" onClick={() => setShowPanel(!showPanel)}>{showPanel ? "Ocultar ficha" : "Ficha"}</button>
             </header>
             <div className="messages scroll">
               {messages.map((m) => (
                 <div key={m.id} className={m.direction === "in" ? "bubble in" : `bubble out ${m.sent_by === "bot" ? "bot" : ""}`}>
                   {senderLabel(m) && <div className="sender">{senderLabel(m)}</div>}
                   <div className="text">{m.body ?? `[${m.type ?? "mensagem"}]`}</div>
-                  <div className="meta">{timeLabel(m.sent_at)} {statusIcon(m)}</div>
+                  <div className="meta">{numbers.length > 1 && m.business_phone_number_id ? `${numbers.find((n) => n.phone_number_id === m.business_phone_number_id)?.verified_name ?? ""} · ` : ""}{timeLabel(m.sent_at)} {statusIcon(m)}</div>
                 </div>
               ))}
               <div ref={bottomRef} />
@@ -181,6 +195,9 @@ export default function Conversas() {
           </>
         )}
       </section>
+      {contact && showPanel && (
+        <ContactPanel key={contact.wa_id} waId={contact.wa_id} stages={stages} onChange={loadContacts} />
+      )}
     </div>
   );
 }

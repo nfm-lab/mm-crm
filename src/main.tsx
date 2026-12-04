@@ -5,15 +5,27 @@ import { sb } from "./lib";
 import Login from "./Login";
 import Conversas from "./Conversas";
 import TreinarBot from "./TreinarBot";
+import Crm from "./Crm";
+import Disparos from "./Disparos";
+import Numeros from "./Numeros";
 import "./style.css";
 
-type Page = "conversas" | "bot";
+type Page = "conversas" | "crm" | "disparos" | "bot" | "numeros";
+const PAGES: { id: Page; label: string; icon: string }[] = [
+  { id: "conversas", label: "Conversas", icon: "💬" },
+  { id: "crm", label: "CRM", icon: "📇" },
+  { id: "disparos", label: "Disparos", icon: "📣" },
+  { id: "bot", label: "Treinar bot", icon: "🤖" },
+  { id: "numeros", label: "Números", icon: "📱" },
+];
 
 function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [allowed, setAllowed] = useState<boolean | null>(null);
-  const [page, setPage] = useState<Page>(() =>
-    (location.hash.replace("#", "") as Page) === "bot" ? "bot" : "conversas");
+  const [page, setPage] = useState<Page>(() => {
+    const h = location.hash.replace("#", "") as Page;
+    return PAGES.some((p) => p.id === h) ? h : "conversas";
+  });
 
   useEffect(() => {
     sb.auth.getSession().then(({ data }) => setSession(data.session));
@@ -50,17 +62,22 @@ function App() {
     <div className="app">
       <nav className="sidebar">
         <div className="brand">💬 <span>MM CRM</span></div>
-        <button className={page === "conversas" ? "nav active" : "nav"} onClick={() => setPage("conversas")}>
-          Conversas
-        </button>
-        <button className={page === "bot" ? "nav active" : "nav"} onClick={() => setPage("bot")}>
-          Treinar bot
-        </button>
+        {PAGES.map((p) => (
+          <button key={p.id} className={page === p.id ? "nav active" : "nav"} onClick={() => setPage(p.id)}>
+            <span className="nav-icon">{p.icon}</span><span className="nav-label">{p.label}</span>
+          </button>
+        ))}
         <div className="grow" />
         <div className="user muted" title={session.user.email}>{session.user.email}</div>
         <button className="nav" onClick={() => sb.auth.signOut()}>Sair</button>
       </nav>
-      <main className="main">{page === "conversas" ? <Conversas /> : <TreinarBot />}</main>
+      <main className="main">
+        {page === "conversas" && <Conversas />}
+        {page === "crm" && <Crm />}
+        {page === "disparos" && <Disparos />}
+        {page === "bot" && <TreinarBot />}
+        {page === "numeros" && <Numeros />}
+      </main>
     </div>
   );
 }

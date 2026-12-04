@@ -35,7 +35,7 @@ function Settings() {
   const [saved, setSaved] = useState<string | null>(null);
 
   useEffect(() => {
-    sb.from("bot_settings").select("enabled, model, instructions, handoff_message, handoff_keywords").eq("id", 1).single()
+    sb.from("bot_settings").select("enabled, model, instructions, handoff_message, handoff_keywords, human_pause_minutes").eq("id", 1).single()
       .then(({ data }) => { if (data) { setS(data as BotSettings); setKeywords((data.handoff_keywords ?? []).join(", ")); } });
   }, []);
 
@@ -68,6 +68,10 @@ function Settings() {
       </label>
       <label>Palavras que chamam um humano (separe por vírgula)
         <input value={keywords} onChange={(e) => setKeywords(e.target.value)} />
+      </label>
+      <label>Pausar o bot depois que alguém da equipe responder (minutos, 0 = nunca pausa)
+        <input type="number" min={0} max={1440} value={s.human_pause_minutes ?? 0}
+          onChange={(e) => setS({ ...s, human_pause_minutes: Number(e.target.value) })} />
       </label>
       <details>
         <summary className="muted small">Avançado</summary>
