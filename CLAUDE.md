@@ -146,3 +146,8 @@ WhatsApp) foi editada pela Natalia com muitas permissões extras; recomendado vo
 ATUALIZAÇÃO 04/12 02:59: Messenger FUNCIONA de ponta a ponta — mensagem "testeee" da Natalia para a Página Qual é o Rolê SP
 chegou via webhook (POST 200) e virou conversa em social_threads/social_messages com nome do remetente. O bloqueio é só
 das DMs do Instagram (nenhum POST). Próximo: investigar Instagram (acesso avançado/App Review ou login unificado).
+ATUALIZAÇÃO 04/12 03:05: botão "Teste" do campo messages (aba login unificado → Configurar webhooks) chegou ao webhook com
+sucesso, então o objeto instagram entrega. @qualeorolesp e @umabala.oficial adicionadas como "Testador do Instagram"
+(Funções do app) — status Pendente até cada conta aceitar em instagram.com → Configurações → Apps e sites → Convites de
+testador. Depois de aceitar, testar DM de novo. Ainda não criada a configuração de Login para Empresas do login unificado
+(passo 1 da aba), que exige mudar o botão de conexão em src/Social.tsx — fica para o plano do item 10.
