@@ -46,13 +46,18 @@ async function connectInstagram(code: string, email: string) {
       try { await graph(`${ig.id}/subscribed_apps?subscribed_fields=${f}`, token, { method: "POST" }); subscribed = true; warning = null; break; }
       catch (e) { warning = (e as Error).message; }
     }
-    // O Instagram passa a ser atendido por esta conexão (a Página continua só com Messenger/Facebook)
+    // O Instagram sai da Página (caminho antigo) e o histórico vem junto para esta conexão
+    const { data: old } = await db.from("social_accounts").select("page_id").eq("ig_user_id", ig.id).neq("page_id", ig.id);
     await db.from("social_accounts").update({ ig_user_id: null, ig_username: null }).eq("ig_user_id", ig.id).neq("page_id", ig.id);
     await db.from("social_accounts").upsert({
       page_id: ig.id, page_name: ig.name ?? ig.username ?? null, ig_user_id: ig.id, ig_username: ig.username ?? null,
       picture_url: ig.profile_picture_url ?? null, access_token: token, subscribed, active: true, connected_by: email,
       login: "unified", token_expires_at: expiresAt,
     }, { onConflict: "page_id" });
+    for (const o of old ?? []) {
+      const { error } = await db.rpc("move_instagram_history", { old_page: o.page_id, ig: ig.id });
+      if (error) console.error("histórico do Instagram", o.page_id, error.message);
+    }
     out.push({ instagram: ig.username ?? ig.id, subscribed, warning });
   }
   return { accounts: out, expires_at: expiresAt };
@@ -63,32 +68,23 @@ async function connect(userToken: string, email: string) {
   const ex = await fetch(`${GRAPH}/oauth/access_token?grant_type=fb_exchange_token&client_id=${APP_ID}` +
     `&client_secret=${encodeURIComponent(APP_SECRET)}&fb_exchange_token=${encodeURIComponent(userToken)}`).then((r) => r.json());
   const longToken = ex.access_token ?? userToken;
-  // Instagram já conectado pelo login unificado não volta para a Página
-  const { data: uni } = await db.from("social_accounts").select("ig_user_id").eq("login", "unified");
-  const unifiedIg = new Set((uni ?? []).map((u) => u.ig_user_id));
   const pages = await graph(
-    "me/accounts?limit=100&fields=id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}",
+    "me/accounts?limit=100&fields=id,name,access_token,picture{url}",
     longToken,
   );
   const out: Record<string, unknown>[] = [];
   for (const p of pages.data ?? []) {
-    // Instagram pela Página (login do Facebook, obsoleto) só enquanto não houver conexão pelo login unificado
-    const ig = unifiedIg.has(p.instagram_business_account?.id) ? null : p.instagram_business_account;
     let subscribed = false, warning: string | null = null;
     try {
       await graph(`${p.id}/subscribed_apps?subscribed_fields=${PAGE_FIELDS}`, p.access_token, { method: "POST" });
       subscribed = true;
     } catch (e) { warning = (e as Error).message; }
-    if (ig) {
-      await graph(`${ig.id}/subscribed_apps?subscribed_fields=messages,comments`, p.access_token, { method: "POST" })
-        .catch((e) => { warning = `Instagram: ${(e as Error).message}`; });
-    }
+    // Só Facebook: o Instagram é conectado pelo login unificado (ig_user_id fica como está até essa conexão)
     await db.from("social_accounts").upsert({
-      page_id: p.id, page_name: p.name, ig_user_id: ig?.id ?? null, ig_username: ig?.username ?? null,
-      picture_url: ig?.profile_picture_url ?? p.picture?.data?.url ?? null,
-      access_token: p.access_token, subscribed, active: true, connected_by: email,
+      page_id: p.id, page_name: p.name, picture_url: p.picture?.data?.url ?? null,
+      access_token: p.access_token, subscribed, active: true, connected_by: email, login: "facebook",
     }, { onConflict: "page_id" });
-    out.push({ page: p.name, instagram: ig?.username ?? null, subscribed, warning });
+    out.push({ page: p.name, subscribed, warning });
   }
   return out;
 }

@@ -79,8 +79,8 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Listas de transmissão: `contact_lists` + `contact_list_members`; no disparo viram `audience.list_ids` (opt-in/opt-out continuam valendo).
 - Instagram conecta pela **API com login unificado** (Login do Facebook para Empresas + `bot_settings.ig_login_config_id`,
   sem Página): `social_accounts.login = 'unified'`, `page_id = ig_user_id`, Direct/privado em `POST {ig_user_id}/messages`.
-  Página do Facebook (Messenger + comentários) continua pelo login do Facebook (`login = 'facebook'`); o Instagram ligado
-  à Página continua entrando por ela (caminho obsoleto) até a conta ser conectada pelo login unificado, que tem prioridade.
+  Página do Facebook (Messenger + comentários) continua pelo login do Facebook (`login = 'facebook'`, sem permissões de Instagram).
+  Ao conectar pelo login unificado, `move_instagram_history()` leva conversas/comentários do Instagram da Página para a conta nova.
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.
@@ -122,7 +122,8 @@ Guia completo do App Review: https://claude.ai/artifact/GJNES1eBCm6SjSm39GhUjL
 8. Decidir se a Página "Qual é o Rolê SP" fica conectada ao CRM; apagar a função token-owner-check (diagnóstico desativado).
 9. Acompanhar o recurso da BM Uma Bala (caso 40324533747191663) para liberar a coexistência do número da Erica.
 10. **Login unificado: código pronto (04/12)** — falta só a Natalia criar a configuração no app WPUB, colar o ID em
-    Instagram e Facebook → Contas e clicar em "Conectar Instagram". Os dois caminhos convivem; contas antigas seguem funcionando.
+    Instagram e Facebook → Contas e clicar em "Conectar Instagram" (para @umabala.oficial e @qualeorolesp). O botão da Página
+    não conecta mais Instagram; as contas antigas seguem recebendo até serem reconectadas pelo login unificado.
     Nota original: **IMPORTANTE — migrar o Instagram para o "login unificado" (API do Instagram).** Hoje o CRM usa a "API do Instagram
     com login do Facebook" (conta do Instagram via Página do Facebook, token da Página, `social_accounts.access_token`).
     A Meta marca esse caminho como obsoleto: ainda funciona, mas só o login unificado recebe recursos novos.
