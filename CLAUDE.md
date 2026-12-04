@@ -79,7 +79,8 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Listas de transmissão: `contact_lists` + `contact_list_members`; no disparo viram `audience.list_ids` (opt-in/opt-out continuam valendo).
 - Instagram conecta pela **API com login unificado** (Login do Facebook para Empresas + `bot_settings.ig_login_config_id`,
   sem Página): `social_accounts.login = 'unified'`, `page_id = ig_user_id`, Direct/privado em `POST {ig_user_id}/messages`.
-  Página do Facebook (Messenger + comentários) continua pelo login do Facebook (`login = 'facebook'`, sem Instagram).
+  Página do Facebook (Messenger + comentários) continua pelo login do Facebook (`login = 'facebook'`); o Instagram ligado
+  à Página continua entrando por ela (caminho obsoleto) até a conta ser conectada pelo login unificado, que tem prioridade.
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.
@@ -107,3 +108,56 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Pedir confirmação antes de enviar mensagens em nome da usuária (WhatsApp, suporte Meta, e-mail), aceitar termos,
   disparar campanhas reais ou fazer ações irreversíveis/destrutivas no banco.
 - Commits terminam com as linhas de coautoria que a sessão indicar.
+
+## Próximos passos (anotado em 04/12/2026, antes da viagem da Natalia)
+
+Guia completo do App Review: https://claude.ai/artifact/GJNES1eBCm6SjSm39GhUjL
+1. Fazer uma mensagem de teste chegar ao CRM (Instagram/Messenger). Hoje a Meta não faz nenhum POST no webhook (só os GETs de verificação). Assinaturas do app e das Páginas conferidas via API: estão certas.
+2. Domínio próprio da MetaMarketing: comprar, verificar no portfólio MetaMarketing (Configurações → Domínios) e, se quiser, apontar o painel para ele.
+3. Trocar no app WPUB tudo que usa umabala.com.br / nfm-lab.github.io: URL da política de privacidade, exclusão de dados, termos, Domínios do app, plataforma Site, domínios do JS SDK.
+4. Publicar no domínio da MetaMarketing: política de privacidade do MM CRM, página de exclusão de dados e termos de uso.
+5. Criar o usuário revisor no painel (Equipe); a senha é criada pela Natalia.
+6. Gravar os 3 vídeos (Instagram, Messenger, WhatsApp) e enviar o App Review com as 9 permissões + Human Agent.
+7. Criar o primeiro modelo de marketing e testar um disparo; preencher a base do bot e ligá-lo.
+8. Decidir se a Página "Qual é o Rolê SP" fica conectada ao CRM; apagar a função token-owner-check (diagnóstico desativado).
+9. Acompanhar o recurso da BM Uma Bala (caso 40324533747191663) para liberar a coexistência do número da Erica.
+10. **Login unificado: código pronto (04/12)** — falta só a Natalia criar a configuração no app WPUB, colar o ID em
+    Instagram e Facebook → Contas e clicar em "Conectar Instagram". Os dois caminhos convivem; contas antigas seguem funcionando.
+    Nota original: **IMPORTANTE — migrar o Instagram para o "login unificado" (API do Instagram).** Hoje o CRM usa a "API do Instagram
+    com login do Facebook" (conta do Instagram via Página do Facebook, token da Página, `social_accounts.access_token`).
+    A Meta marca esse caminho como obsoleto: ainda funciona, mas só o login unificado recebe recursos novos.
+    Fazer DEPOIS que o CRM estiver funcionando e o App Review aprovado; antes disso, não configurar a tela
+    "Configuração da API com login unificado" no app WPUB (misturar os dois caminhos atrapalha o diagnóstico).
+    Preparar nas próximas sessões: estudar a documentação atual da Meta, plano de migração (configuração do
+    Login para Empresas com ativos do Instagram, tokens, webhooks, mudanças em `supabase/functions/social` e
+    `_shared/social.ts`, tela `src/Social.tsx`), se precisa de novo App Review e como migrar contas já conectadas
+    sem perder conversas. Apresentar o plano à Natalia antes de mudar qualquer coisa no app da Meta.
+
+Atualizado em 04/12/2026: `pages_read_engagement` e `instagram_manage_messages` foram adicionadas ao app
+("Add required messaging permissions" na API do Instagram com login do Facebook). Falta a Natalia reconectar a
+Página Uma Bala no painel (Instagram e Facebook → Conectar com a Meta) e testar uma DM.
+
+Diagnóstico Instagram/Messenger (04/12/2026, madrugada) — DMs de teste da Natalia (admin do app) para @qualeorolesp
+NÃO geram nenhum POST no webhook (logs só mostram os GETs de verificação). Já conferido/feito:
+- App subscriptions (Graph /app/subscriptions): instagram {messages, comments}, page {feed, message_echoes, messages}, WABA ok, todos ativos.
+- Páginas Uma Bala e Qual é o Rolê SP: /{page}/subscribed_apps com messages, message_echoes, messaging_postbacks, feed.
+- Contas do Instagram: POST /{ig_user_id}/subscribed_apps?subscribed_fields=messages,comments → success (feito manualmente;
+  o botão "Conectar com a Meta" em supabase/functions/social NÃO faz isso ainda → incluir no connect).
+- Permissões de mensagens do Instagram adicionadas ao app; "Permitir acesso às mensagens" ligado no Instagram.
+- O app aparece no painel da Meta como "configuração da API com login unificado" (ver item 10).
+Ainda não testado: mensagem pelo Messenger para a Página Uma Bala (isola Instagram vs app). Hipótese principal: a Meta
+só entrega eventos do Instagram ao app publicado após acesso avançado (App Review) ou exige o setup de login unificado.
+A configuração de Login para Empresas "WPUB Coexistencia" (config_id 1055425900923382, usada pelo Embedded Signup do
+WhatsApp) foi editada pela Natalia com muitas permissões extras; recomendado voltar para só as do WhatsApp antes do App Review.
+ATUALIZAÇÃO 04/12 02:59: Messenger FUNCIONA de ponta a ponta — mensagem "testeee" da Natalia para a Página Qual é o Rolê SP
+chegou via webhook (POST 200) e virou conversa em social_threads/social_messages com nome do remetente. O bloqueio é só
+das DMs do Instagram (nenhum POST). Próximo: investigar Instagram (acesso avançado/App Review ou login unificado).
+ATUALIZAÇÃO 04/12 03:05: botão "Teste" do campo messages (aba login unificado → Configurar webhooks) chegou ao webhook com
+sucesso, então o objeto instagram entrega. @qualeorolesp e @umabala.oficial adicionadas como "Testador do Instagram"
+(Funções do app) — status Pendente até cada conta aceitar em instagram.com → Configurações → Apps e sites → Convites de
+testador. Depois de aceitar, testar DM de novo. Ainda não criada a configuração de Login para Empresas do login unificado
+(passo 1 da aba), que exige mudar o botão de conexão em src/Social.tsx — fica para o plano do item 10.
+RESOLVIDO 04/12 03:14: DM do Instagram chegou ao CRM ("Tes", de @nataliafiorini para @qualeorolesp) e virou conversa.
+A causa era a função "Testador do Instagram": até o App Review, cada conta do Instagram conectada precisa ser adicionada
+em Funções do app → Testador do Instagram e aceitar em instagram.com → Configurações → Apps e sites → Convites do testador.
+Instagram, Messenger e WhatsApp funcionando de ponta a ponta. Próximo: gravar os vídeos e seguir o guia do App Review.

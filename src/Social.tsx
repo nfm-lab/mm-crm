@@ -7,10 +7,12 @@ type Msg = { id: string; thread_id: string; direction: "in" | "out"; body: strin
 type Comment = { id: string; channel: "instagram" | "facebook"; page_id: string; media_id: string | null; media_caption: string | null; media_permalink: string | null; parent_id: string | null; from_name: string | null; body: string | null; direction: "in" | "out"; replied: boolean; private_replied: boolean; hidden: boolean; done: boolean; sent_by: string | null; created_at: string };
 type Tab = "direct" | "comentarios" | "contas";
 
-// Facebook (Messenger + comentários da Página): login do Facebook com estas permissões.
-// Instagram: "API com login unificado" (Login do Facebook para Empresas), com o ID da configuração salvo no painel.
-const PAGE_SCOPES = ["pages_show_list", "pages_manage_metadata", "pages_messaging", "pages_read_engagement", "pages_manage_engagement",
-  "pages_read_user_content", "business_management"];
+// Página do Facebook (Messenger + comentários e, até o login unificado ser conectado, o Instagram ligado à Página).
+// Só permissões adicionadas ao app WPUB. pages_manage_engagement e pages_read_user_content ainda não estão no app
+// ("Invalid Scopes"): sem elas, comentários da Página do Facebook não são respondidos pela API.
+// Instagram recomendado: "API com login unificado" (Login do Facebook para Empresas), com o ID da configuração salvo no painel.
+const PAGE_SCOPES = ["pages_show_list", "pages_manage_metadata", "pages_messaging", "pages_read_engagement",
+  "instagram_basic", "instagram_manage_messages", "instagram_manage_comments", "business_management"];
 const WINDOW_MS = 24 * 3600_000;
 const CH_ICON: Record<string, string> = { instagram: "📸", messenger: "💬", facebook: "📘" };
 const threadName = (t: Thread) => t.name || (t.username ? `@${t.username}` : `${t.channel === "instagram" ? "Instagram" : "Messenger"} ${t.user_id.slice(-4)}`);
@@ -366,7 +368,7 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
       callFn("social", { action: "connect", user_token: token }).then((r) => {
         if (!r.pages?.length) add("warn", "Nenhuma Página foi autorizada. Refaça e marque a Página da empresa.");
         for (const p of r.pages ?? []) {
-          add(p.subscribed ? "ok" : "warn", `📘 ${p.page}: ${p.subscribed ? "conectada e recebendo eventos" : `conectada, mas falhou a inscrição: ${p.warning}`}`);
+          add(p.subscribed ? "ok" : "warn", `📘 ${p.page}${p.instagram ? ` + 📸 @${p.instagram}` : ""}: ${p.subscribed ? "conectada e recebendo eventos" : `conectada, mas falhou a inscrição: ${p.warning}`}`);
         }
         reload();
       }).catch((e) => add("err", e.message)).finally(() => setBusy(false));
@@ -437,7 +439,8 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
           <h2>📘 Facebook (Messenger e comentários)</h2>
           {admin ? (
             <>
-              <p className="muted small">Entre com um perfil do Facebook que administra a Página da empresa.</p>
+              <p className="muted small">Entre com um perfil do Facebook que administra a Página da empresa. Enquanto o login unificado
+                não estiver conectado, o Instagram ligado à Página também entra por aqui (caminho que a Meta marcou como obsoleto).</p>
               <div className="row end"><button className="btn" disabled={busy} onClick={connectPages}>{busy ? "Conectando…" : "Conectar Página"}</button></div>
             </>
           ) : <p className="muted">Só o administrador conecta ou desconecta contas.</p>}

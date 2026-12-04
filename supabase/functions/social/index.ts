@@ -63,23 +63,32 @@ async function connect(userToken: string, email: string) {
   const ex = await fetch(`${GRAPH}/oauth/access_token?grant_type=fb_exchange_token&client_id=${APP_ID}` +
     `&client_secret=${encodeURIComponent(APP_SECRET)}&fb_exchange_token=${encodeURIComponent(userToken)}`).then((r) => r.json());
   const longToken = ex.access_token ?? userToken;
+  // Instagram já conectado pelo login unificado não volta para a Página
+  const { data: uni } = await db.from("social_accounts").select("ig_user_id").eq("login", "unified");
+  const unifiedIg = new Set((uni ?? []).map((u) => u.ig_user_id));
   const pages = await graph(
-    "me/accounts?limit=100&fields=id,name,access_token,picture{url}",
+    "me/accounts?limit=100&fields=id,name,access_token,picture{url},instagram_business_account{id,username,profile_picture_url}",
     longToken,
   );
   const out: Record<string, unknown>[] = [];
   for (const p of pages.data ?? []) {
+    // Instagram pela Página (login do Facebook, obsoleto) só enquanto não houver conexão pelo login unificado
+    const ig = unifiedIg.has(p.instagram_business_account?.id) ? null : p.instagram_business_account;
     let subscribed = false, warning: string | null = null;
     try {
       await graph(`${p.id}/subscribed_apps?subscribed_fields=${PAGE_FIELDS}`, p.access_token, { method: "POST" });
       subscribed = true;
     } catch (e) { warning = (e as Error).message; }
+    if (ig) {
+      await graph(`${ig.id}/subscribed_apps?subscribed_fields=messages,comments`, p.access_token, { method: "POST" })
+        .catch((e) => { warning = `Instagram: ${(e as Error).message}`; });
+    }
     await db.from("social_accounts").upsert({
-      // O Instagram é conectado à parte, pelo login unificado
-      page_id: p.id, page_name: p.name, ig_user_id: null, ig_username: null, picture_url: p.picture?.data?.url ?? null,
+      page_id: p.id, page_name: p.name, ig_user_id: ig?.id ?? null, ig_username: ig?.username ?? null,
+      picture_url: ig?.profile_picture_url ?? p.picture?.data?.url ?? null,
       access_token: p.access_token, subscribed, active: true, connected_by: email,
     }, { onConflict: "page_id" });
-    out.push({ page: p.name, subscribed, warning });
+    out.push({ page: p.name, instagram: ig?.username ?? null, subscribed, warning });
   }
   return out;
 }
