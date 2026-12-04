@@ -165,3 +165,12 @@ Instagram, Messenger e WhatsApp funcionando de ponta a ponta. Próximo: gravar o
 04/12 03:40: criada no app WPUB a configuração de Login para Empresas "Instagram login unificado", config_id
 1852841352534192 (token de usuário do sistema, nunca expira; ativo: Contas do Instagram; permissões: instagram_basic,
 instagram_manage_messages, instagram_manage_comments — anúncios e content_publish removidos do modelo da Meta).
+04/12 03:45 — login unificado conectado para @qualeorolesp (social_accounts page_id = ig_user_id 17841450735825787).
+@umabala.oficial AINDA NÃO foi conectada pelo login unificado. Bugs para corrigir (Claude Code):
+- DM nova criou conversa separada (instagram:17841450735825787:<igsid>) porque move_instagram_history não rodou na
+  conexão (a linha antiga da Página já estava com ig_user_id null) e, quando a conversa nova já existe, o
+  `on conflict do nothing` descarta nome/foto da antiga. Corrigido à mão nesta vez (nome copiado + move rodado: 1 conversa,
+  4 mensagens). Fazer o move funcionar na conexão e mesclar nome/username/profile_pic/unread quando já existir.
+- ensureThread: com o token do login unificado, GET /{igsid}?fields=name,username,profile_pic falha com
+  (#36103) Insufficient permissions → conversas novas ficam sem nome. Investigar o campo/permissão certo para o
+  login unificado (ex.: recurso "Business Asset User Profile Access", ou buscar via /{ig}/conversations?fields=participants).
