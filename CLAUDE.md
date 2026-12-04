@@ -162,3 +162,6 @@ RESOLVIDO 04/12 03:14: DM do Instagram chegou ao CRM ("Tes", de @nataliafiorini 
 A causa era a função "Testador do Instagram": até o App Review, cada conta do Instagram conectada precisa ser adicionada
 em Funções do app → Testador do Instagram e aceitar em instagram.com → Configurações → Apps e sites → Convites do testador.
 Instagram, Messenger e WhatsApp funcionando de ponta a ponta. Próximo: gravar os vídeos e seguir o guia do App Review.
+04/12 03:40: criada no app WPUB a configuração de Login para Empresas "Instagram login unificado", config_id
+1852841352534192 (token de usuário do sistema, nunca expira; ativo: Contas do Instagram; permissões: instagram_basic,
+instagram_manage_messages, instagram_manage_comments — anúncios e content_publish removidos do modelo da Meta).
