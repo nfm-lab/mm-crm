@@ -4,7 +4,7 @@ import { db, graph } from "./wa.ts";
 
 export type SocialAccount = {
   page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; access_token: string;
-  login: "facebook" | "unified";
+  login: "facebook" | "unified"; linked_page_id?: string | null;
 };
 
 /** Nó que envia Direct/resposta privada: no login unificado é a conta do Instagram; no login do Facebook, a Página. */
@@ -15,31 +15,84 @@ const iso = (t?: number | string | null) =>
   t == null ? new Date().toISOString() : typeof t === "number" ? new Date(t > 1e12 ? t : t * 1000).toISOString() : new Date(t).toISOString();
 
 export async function accountBy(field: "page_id" | "ig_user_id", id: string): Promise<SocialAccount | null> {
-  const { data } = await db.from("social_accounts").select("page_id, page_name, ig_user_id, ig_username, access_token, login")
+  const { data } = await db.from("social_accounts").select("page_id, page_name, ig_user_id, ig_username, access_token, login, linked_page_id")
     .eq(field, id).eq("active", true).order("login", { ascending: false }).limit(1); // 'unified' antes de 'facebook'
   return (data?.[0] ?? null) as SocialAccount | null;
 }
 
 export const threadId = (channel: "instagram" | "messenger", pageId: string, userId: string) => `${channel}:${pageId}:${userId}`;
 
-/** Garante a conversa; na primeira vez busca nome/usuário do perfil (melhor esforço). */
+type Profile = { name?: string | null; username?: string | null; profile_pic?: string | null };
+const clean = (p: Profile) => Object.fromEntries(Object.entries(p).filter(([, v]) => v)) as Profile;
+
+/** Token da Página do Facebook ligada a esta conta do Instagram (login unificado). */
+async function linkedPageToken(acc: SocialAccount): Promise<{ pageId: string; token: string } | null> {
+  if (acc.login !== "unified" || !acc.linked_page_id) return null;
+  const { data } = await db.from("social_accounts").select("access_token").eq("page_id", acc.linked_page_id).maybeSingle();
+  return data?.access_token ? { pageId: acc.linked_page_id, token: data.access_token } : null;
+}
+
+/** Perfil de quem mandou Direct no Instagram: token unificado → token da Página → conversations (só o @). */
+export async function instagramProfile(acc: SocialAccount, igsid: string): Promise<Profile> {
+  const errors: string[] = [];
+  const ask = async (token: string) => {
+    const p = await graph(`${igsid}?fields=name,username,profile_pic`, token);
+    return clean({ name: p.name ?? null, username: p.username ?? null, profile_pic: p.profile_pic ?? null });
+  };
+  const page = await linkedPageToken(acc);
+  const tries: [string, () => Promise<Profile>][] = [[acc.login === "unified" ? "unificado" : "pagina", () => ask(acc.access_token)]];
+  if (page) tries.push(["pagina", () => ask(page.token)]);
+  // conversations: participantes trazem ao menos o @
+  const viaConversations = (node: string, token: string) => async () => {
+    const r = await graph(`${node}/conversations?platform=instagram&user_id=${igsid}&fields=participants`, token);
+    const who = (r.data?.[0]?.participants?.data ?? []).find((x: any) => String(x.id) === igsid);
+    return clean({ username: who?.username ?? null, name: who?.name ?? null });
+  };
+  tries.push(["conversations", viaConversations(acc.login === "unified" ? acc.ig_user_id! : acc.page_id, acc.access_token)]);
+  if (page) tries.push(["conversations-pagina", viaConversations(page.pageId, page.token)]);
+  for (const [via, fn] of tries) {
+    try {
+      const p = await fn();
+      if (p.name || p.username) { console.log("perfil instagram", igsid, "via", via, errors.length ? `(antes: ${errors.join(" | ")})` : ""); return p; }
+      errors.push(`${via}: vazio`);
+    } catch (e) { errors.push(`${via}: ${(e as Error).message}`); }
+  }
+  console.warn("perfil instagram indisponível", igsid, errors.join(" | "));
+  return {};
+}
+
+/** Garante a conversa e preenche nome/@/foto quando ainda faltam (na criação ou na próxima mensagem). */
 export async function ensureThread(acc: SocialAccount, channel: "instagram" | "messenger", userId: string) {
   const id = threadId(channel, acc.page_id, userId);
-  const { data } = await db.from("social_threads").select("id").eq("id", id).maybeSingle();
-  if (!data) {
-    let profile: Record<string, string | null> = {};
+  const { data } = await db.from("social_threads").select("id, name, username").eq("id", id).maybeSingle();
+  if (data && (data.name || data.username)) return id;
+  let profile: Profile = {};
+  if (channel === "instagram") profile = await instagramProfile(acc, userId);
+  else {
     try {
-      if (channel === "instagram") {
-        const p = await graph(`${userId}?fields=name,username,profile_pic`, acc.access_token);
-        profile = { name: p.name ?? null, username: p.username ?? null, profile_pic: p.profile_pic ?? null };
-      } else {
-        const p = await graph(`${userId}?fields=first_name,last_name,profile_pic`, acc.access_token);
-        profile = { name: [p.first_name, p.last_name].filter(Boolean).join(" ") || null, profile_pic: p.profile_pic ?? null };
-      }
-    } catch (e) { console.warn("perfil indisponível", userId, (e as Error).message); }
+      const p = await graph(`${userId}?fields=first_name,last_name,profile_pic`, acc.access_token);
+      profile = clean({ name: [p.first_name, p.last_name].filter(Boolean).join(" ") || null, profile_pic: p.profile_pic ?? null });
+    } catch (e) { console.warn("perfil messenger indisponível", userId, (e as Error).message); }
+  }
+  if (!data) {
     await db.from("social_threads").upsert({ id, channel, page_id: acc.page_id, user_id: userId, ...profile }, { onConflict: "id", ignoreDuplicates: true });
+  } else if (Object.keys(profile).length) {
+    await db.from("social_threads").update(profile).eq("id", id);
   }
   return id;
+}
+
+/** Preenche o perfil das conversas do Instagram que estão sem nome e sem @. */
+export async function backfillProfiles() {
+  const { data } = await db.from("social_threads").select("id, page_id, user_id").eq("channel", "instagram").is("name", null).is("username", null).limit(200);
+  let filled = 0;
+  for (const t of data ?? []) {
+    const acc = await accountBy("page_id", t.page_id);
+    if (!acc) continue;
+    const p = await instagramProfile(acc, t.user_id);
+    if (Object.keys(p).length) { await db.from("social_threads").update(p).eq("id", t.id); filled++; }
+  }
+  return { checked: data?.length ?? 0, filled };
 }
 
 function attachmentsText(atts: any[] | undefined) {

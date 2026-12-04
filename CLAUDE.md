@@ -80,7 +80,11 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Instagram conecta pela **API com login unificado** (Login do Facebook para Empresas + `bot_settings.ig_login_config_id`,
   sem Página): `social_accounts.login = 'unified'`, `page_id = ig_user_id`, Direct/privado em `POST {ig_user_id}/messages`.
   Página do Facebook (Messenger + comentários) continua pelo login do Facebook (`login = 'facebook'`, sem permissões de Instagram).
-  Ao conectar pelo login unificado, `move_instagram_history()` leva conversas/comentários do Instagram da Página para a conta nova.
+  Ao conectar pelo login unificado, `move_instagram_history()` leva conversas/comentários do Instagram da Página para a conta nova
+  (mescla nome/@/foto/não lidas quando a conversa nova já existe). `social_accounts.linked_page_id` guarda a Página ligada.
+- Perfil de quem manda Direct (`instagramProfile()` em `_shared/social.ts`): token unificado → token da Página ligada →
+  `/{ig}/conversations?platform=instagram&user_id=` (só o @). O log da função diz o caminho ("perfil instagram ... via X").
+  Conversa sem nome é completada na próxima mensagem; botão "Atualizar nomes" (Contas) faz o backfill.
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.
@@ -117,7 +121,9 @@ Guia completo do App Review: https://claude.ai/artifact/GJNES1eBCm6SjSm39GhUjL
 3. Trocar no app WPUB tudo que usa umabala.com.br / nfm-lab.github.io: URL da política de privacidade, exclusão de dados, termos, Domínios do app, plataforma Site, domínios do JS SDK.
 4. Publicar no domínio da MetaMarketing: política de privacidade do MM CRM, página de exclusão de dados e termos de uso.
 5. Criar o usuário revisor no painel (Equipe); a senha é criada pela Natalia.
-6. Gravar os 3 vídeos (Instagram, Messenger, WhatsApp) e enviar o App Review com as 9 permissões + Human Agent.
+6. Gravar os 3 vídeos (Instagram, Messenger, WhatsApp) e enviar o App Review com as 9 permissões + Human Agent
+   + o recurso **Business Asset User Profile Access** (texto: "Used to show the name, username and profile picture of
+   customers who message the business's Instagram account, so agents know who they are talking to.").
 7. Criar o primeiro modelo de marketing e testar um disparo; preencher a base do bot e ligá-lo.
 8. Decidir se a Página "Qual é o Rolê SP" fica conectada ao CRM; apagar a função token-owner-check (diagnóstico desativado).
 9. Acompanhar o recurso da BM Uma Bala (caso 40324533747191663) para liberar a coexistência do número da Erica.
@@ -166,7 +172,8 @@ Instagram, Messenger e WhatsApp funcionando de ponta a ponta. Próximo: gravar o
 1852841352534192 (token de usuário do sistema, nunca expira; ativo: Contas do Instagram; permissões: instagram_basic,
 instagram_manage_messages, instagram_manage_comments — anúncios e content_publish removidos do modelo da Meta).
 04/12 03:45 — login unificado conectado para @qualeorolesp (social_accounts page_id = ig_user_id 17841450735825787).
-@umabala.oficial AINDA NÃO foi conectada pelo login unificado. Bugs para corrigir (Claude Code):
+@umabala.oficial AINDA NÃO foi conectada pelo login unificado (pendente). Bugs abaixo CORRIGIDOS em 04/12 (perfil com
+fallback pela Página + conversations, mesclagem no move, move rodando na conexão via linked_page_id):
 - DM nova criou conversa separada (instagram:17841450735825787:<igsid>) porque move_instagram_history não rodou na
   conexão (a linha antiga da Página já estava com ig_user_id null) e, quando a conversa nova já existe, o
   `on conflict do nothing` descarta nome/foto da antiga. Corrigido à mão nesta vez (nome copiado + move rodado: 1 conversa,

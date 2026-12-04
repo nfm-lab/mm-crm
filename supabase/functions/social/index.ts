@@ -1,12 +1,12 @@
 // Instagram e Facebook (Messenger + comentários) pelo painel
 //  Administrador: connect {user_token}          → Páginas do Facebook (Messenger + comentários) pelo login do Facebook
 //                 connect_instagram {code}       → Instagram pela "API com login unificado" (Login do Facebook para Empresas)
-//                 set_active {page_id, active} · disconnect {page_id}
+//                 set_active {page_id, active} · disconnect {page_id} · backfill_profiles
 //  Equipe:        sync_comments {page_id} · send_dm {thread_id, text} · reply_comment {comment_id, text}
 //                 private_reply {comment_id, text} · hide_comment {comment_id, hide} · mark_read {thread_id}
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { CORS, crmUser, db, graph, GRAPH, isAdmin, json } from "../_shared/wa.ts";
-import { accountBy, ensureThread, messagesNode, SocialAccount } from "../_shared/social.ts";
+import { accountBy, backfillProfiles, ensureThread, messagesNode, SocialAccount } from "../_shared/social.ts";
 
 const APP_ID = Deno.env.get("WA_APP_ID") ?? "1476178584703008";
 const APP_SECRET = Deno.env.get("WA_APP_SECRET") ?? "";
@@ -46,21 +46,35 @@ async function connectInstagram(code: string, email: string) {
       try { await graph(`${ig.id}/subscribed_apps?subscribed_fields=${f}`, token, { method: "POST" }); subscribed = true; warning = null; break; }
       catch (e) { warning = (e as Error).message; }
     }
-    // O Instagram sai da Página (caminho antigo) e o histórico vem junto para esta conexão
-    const { data: old } = await db.from("social_accounts").select("page_id").eq("ig_user_id", ig.id).neq("page_id", ig.id);
+    // Página do Facebook ligada a este Instagram (para buscar perfis com o token da Página e mover o histórico)
+    const linked = await linkedPage(ig.id);
     await db.from("social_accounts").update({ ig_user_id: null, ig_username: null }).eq("ig_user_id", ig.id).neq("page_id", ig.id);
     await db.from("social_accounts").upsert({
       page_id: ig.id, page_name: ig.name ?? ig.username ?? null, ig_user_id: ig.id, ig_username: ig.username ?? null,
       picture_url: ig.profile_picture_url ?? null, access_token: token, subscribed, active: true, connected_by: email,
-      login: "unified", token_expires_at: expiresAt,
+      login: "unified", token_expires_at: expiresAt, ...(linked ? { linked_page_id: linked } : {}),
     }, { onConflict: "page_id" });
-    for (const o of old ?? []) {
-      const { error } = await db.rpc("move_instagram_history", { old_page: o.page_id, ig: ig.id });
-      if (error) console.error("histórico do Instagram", o.page_id, error.message);
+    if (linked) {
+      const { error } = await db.rpc("move_instagram_history", { old_page: linked, ig: ig.id });
+      if (error) console.error("histórico do Instagram", linked, error.message);
     }
-    out.push({ instagram: ig.username ?? ig.id, subscribed, warning });
+    console.log("instagram conectado", ig.id, "página ligada:", linked ?? "nenhuma");
+    out.push({ instagram: ig.username ?? ig.id, subscribed, warning, linked_page: !!linked });
   }
   return { accounts: out, expires_at: expiresAt };
+}
+
+/** Descobre a Página do Facebook ligada a um Instagram: vínculo antigo no banco ou consulta com o token de cada Página. */
+async function linkedPage(igId: string): Promise<string | null> {
+  const { data: rows } = await db.from("social_accounts").select("page_id, ig_user_id, access_token, linked_page_id, login");
+  const known = (rows ?? []).find((r) => r.login === "facebook" && r.ig_user_id === igId)?.page_id
+    ?? (rows ?? []).find((r) => r.page_id === igId)?.linked_page_id;
+  if (known) return known;
+  for (const r of (rows ?? []).filter((x) => x.login === "facebook")) {
+    const p = await graph(`${r.page_id}?fields=instagram_business_account`, r.access_token).catch(() => null);
+    if (p?.instagram_business_account?.id === igId) return r.page_id;
+  }
+  return null;
 }
 
 async function connect(userToken: string, email: string) {
@@ -84,6 +98,11 @@ async function connect(userToken: string, email: string) {
       page_id: p.id, page_name: p.name, picture_url: p.picture?.data?.url ?? null,
       access_token: p.access_token, subscribed, active: true, connected_by: email, login: "facebook",
     }, { onConflict: "page_id" });
+    const igOfPage = await graph(`${p.id}?fields=instagram_business_account`, p.access_token).catch(() => null);
+    if (igOfPage?.instagram_business_account?.id) {
+      await db.from("social_accounts").update({ linked_page_id: p.id })
+        .eq("page_id", igOfPage.instagram_business_account.id).eq("login", "unified");
+    }
     out.push({ page: p.name, subscribed, warning });
   }
   return out;
@@ -162,6 +181,10 @@ Deno.serve(async (req) => {
         if (!admin) return json({ error: "Só o administrador conecta contas." }, 403);
         if (!input.code) return json({ error: "Falta o código do login da Meta." }, 400);
         return json({ ok: true, ...(await connectInstagram(input.code, email)) });
+      }
+      case "backfill_profiles": {
+        if (!admin) return json({ error: "Só o administrador pode fazer isso." }, 403);
+        return json({ ok: true, ...(await backfillProfiles()) });
       }
       case "set_active": {
         if (!admin) return json({ error: "Só o administrador altera contas." }, 403);

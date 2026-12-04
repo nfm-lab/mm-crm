@@ -430,7 +430,12 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
                   <button className="btn small-btn" disabled={configId.replace(/\D/g, "") === savedConfigId} onClick={saveConfigId}>Salvar</button>
                 </div>
               </label>
-              <div className="row end"><button className="btn primary" disabled={busy || !savedConfigId} onClick={connectInstagram}>{busy ? "Conectando…" : "Conectar Instagram"}</button></div>
+              <div className="row end">
+                <button className="btn" disabled={busy} title="Busca nome, @ e foto das conversas do Instagram que estão sem nome"
+                  onClick={() => { setBusy(true); callFn("social", { action: "backfill_profiles" })
+                    .then((r) => { add("ok", `Perfis: ${r.filled} de ${r.checked} conversas sem nome foram preenchidas.`); reload(); })
+                    .catch((e) => add("err", e.message)).finally(() => setBusy(false)); }}>Atualizar nomes</button>
+                <button className="btn primary" disabled={busy || !savedConfigId} onClick={connectInstagram}>{busy ? "Conectando…" : "Conectar Instagram"}</button></div>
             </>
           ) : <p className="muted">Só o administrador conecta ou desconecta contas.</p>}
         </div>
