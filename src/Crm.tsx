@@ -242,7 +242,7 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
         tags = tags.filter((t) => known.has(t));
       }
       records.push({
-        wa_id, saved_name: get("name"), company: insta ? normalizeInstagram(insta) : null, email: get("email"), city: get("city"),
+        wa_id, customer_name: get("name"), company: insta ? normalizeInstagram(insta) : null, email: get("email"), city: get("city"),
         state: get("state"), document: get("document"), tags: [...new Set(tags)], source: "importação", updated_at: now,
         ...(stageId ? { stage_id: stageId } : {}),
         ...(optIn ? { marketing_opt_in: true, opt_in_at: now, opt_in_source: "importação" } : {}),

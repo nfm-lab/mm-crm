@@ -102,8 +102,8 @@ export async function bookSlot(input: { start: string; minutes?: number; wa_id?:
   const end = new Date(start.getTime() + (input.minutes ?? s.slot_minutes) * 60_000);
   let nome = "cliente", phone = "";
   if (input.wa_id) {
-    const { data: c } = await db.from("wa_contacts").select("saved_name, name, wa_id").eq("wa_id", input.wa_id).maybeSingle();
-    nome = c?.saved_name || c?.name || input.wa_id;
+    const { data: c } = await db.from("wa_contacts").select("customer_name, saved_name, name, wa_id").eq("wa_id", input.wa_id).maybeSingle();
+    nome = c?.customer_name || c?.saved_name || c?.name || input.wa_id;
     phone = `+${input.wa_id}`;
   }
   const title = (input.title || s.event_title).replaceAll("{{nome}}", nome);

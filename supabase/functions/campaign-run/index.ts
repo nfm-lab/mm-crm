@@ -12,7 +12,7 @@ const CONCURRENCY = 8;      // envios simultâneos (bem abaixo do limite de 80/s
 type Audience = { stage_ids?: number[]; tags?: string[]; only_opt_in?: boolean; wa_ids?: string[]; list_ids?: string[] };
 
 async function audienceContacts(a: Audience) {
-  let q = db.from("wa_contacts").select("wa_id, name, saved_name, first_name, company, city, opted_out, marketing_opt_in");
+  let q = db.from("wa_contacts").select("wa_id, name, saved_name, customer_name, first_name, company, city, opted_out, marketing_opt_in");
   // Listas de transmissão: o público é a soma dos membros (combinada com os demais filtros)
   let ids = a.wa_ids ?? [];
   if (a.list_ids?.length) {
@@ -32,10 +32,10 @@ async function audienceContacts(a: Audience) {
 }
 
 function fill(value: string, c: any) {
-  const first = (c.first_name || c.saved_name || c.name || "").split(" ")[0];
+  const first = (c.customer_name || c.first_name || c.saved_name || c.name || "").split(" ")[0];
   return value
     .replaceAll("{{nome}}", first || "cliente")
-    .replaceAll("{{nome_completo}}", c.saved_name || c.name || "cliente")
+    .replaceAll("{{nome_completo}}", c.customer_name || c.saved_name || c.name || "cliente")
     .replaceAll("{{empresa}}", c.company || "")
     .replaceAll("{{cidade}}", c.city || "");
 }
@@ -89,7 +89,7 @@ async function processBatch(id: string): Promise<{ sent: number; failed: number;
     await db.from("campaigns").update({ status: "done", finished_at: new Date().toISOString() }).eq("id", id);
     return { sent: 0, failed: 0, remaining: 0 };
   }
-  const { data: contacts } = await db.from("wa_contacts").select("wa_id, name, saved_name, first_name, company, city, opted_out").in("wa_id", ids);
+  const { data: contacts } = await db.from("wa_contacts").select("wa_id, name, saved_name, customer_name, first_name, company, city, opted_out").in("wa_id", ids);
   let sent = 0, failed = 0;
   const queue = [...(contacts ?? [])];
   async function worker() {

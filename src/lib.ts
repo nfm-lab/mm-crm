@@ -10,6 +10,7 @@ export type Contact = {
   wa_id: string;
   name: string | null;
   saved_name: string | null;
+  customer_name?: string | null;
   first_name?: string | null;
   tags: string[];
   bot_enabled: boolean;
@@ -32,7 +33,7 @@ export type Contact = {
 };
 
 export const CONTACT_FIELDS =
-  "wa_id, name, saved_name, first_name, tags, bot_enabled, last_message_at, stage_id, email, company, document, city, state, deal_value, owner_email, marketing_opt_in, opt_in_at, opt_in_source, opted_out, source, alt_phone, created_at";
+  "wa_id, name, saved_name, customer_name, first_name, tags, bot_enabled, last_message_at, stage_id, email, company, document, city, state, deal_value, owner_email, marketing_opt_in, opt_in_at, opt_in_source, opted_out, source, alt_phone, created_at";
 
 export type Stage = { id: number; name: string; color: string; position: number; is_won: boolean; is_lost: boolean };
 
@@ -136,7 +137,8 @@ export function formatCnpj(raw: string): string {
   return d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5") : raw.trim();
 }
 
-export const displayName = (c: Contact) => c.saved_name || c.name || formatPhone(c.wa_id);
+export const displayName = (c: Pick<Contact, "wa_id" | "name" | "saved_name" | "customer_name">) =>
+  c.customer_name || c.saved_name || c.name || formatPhone(c.wa_id);
 
 export function formatPhone(n: string) {
   if (n.startsWith("55") && n.length >= 12) {

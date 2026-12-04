@@ -43,7 +43,7 @@ export default function Conversas() {
 
   async function loadContacts() {
     const { data } = await sb.from("wa_contacts")
-      .select("wa_id, name, saved_name, tags, bot_enabled, last_message_at, stage_id, company, opted_out")
+      .select("wa_id, name, saved_name, customer_name, tags, bot_enabled, last_message_at, stage_id, company, opted_out")
       .order("last_message_at", { ascending: false, nullsFirst: false }).limit(500);
     setContacts((data ?? []) as Contact[]);
   }

@@ -84,6 +84,9 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
       </div>
       <div className="muted small">{saved ?? [since && `Desde ${since}`, c.source && `Origem: ${c.source}`].filter(Boolean).join(" · ")}</div>
 
+      {field("customer_name", "Nome do cliente", { placeholder: c.saved_name || c.name || "Como o cliente se chama" })}
+      {(c.saved_name || c.name) && <div className="muted small tight-top">No WhatsApp: {[c.name, c.saved_name && c.saved_name !== c.name ? `salvo como ${c.saved_name}` : null].filter(Boolean).join(" · ")}</div>}
+
       <label className="mini">Etapa do funil
         <select value={c.stage_id ?? ""} onChange={(e) => patch({ stage_id: Number(e.target.value) })}>
           {stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}

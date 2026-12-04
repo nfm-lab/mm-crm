@@ -129,7 +129,7 @@ function CampaignDetail({ id, onBack }: { id: string; onBack: () => void }) {
     const ids = (rec ?? []).map((x) => x.wa_id);
     const msgIds = (rec ?? []).map((x) => x.message_id).filter(Boolean);
     const [{ data: cs }, { data: ms }] = await Promise.all([
-      ids.length ? sb.from("wa_contacts").select("wa_id, name, saved_name, company").in("wa_id", ids.slice(0, 1000)) : Promise.resolve({ data: [] }),
+      ids.length ? sb.from("wa_contacts").select("wa_id, name, saved_name, customer_name, company").in("wa_id", ids.slice(0, 1000)) : Promise.resolve({ data: [] }),
       msgIds.length ? sb.from("wa_messages").select("id, status").in("id", msgIds.slice(0, 1000)) : Promise.resolve({ data: [] }),
     ]);
     setRows((rec ?? []).map((x) => ({
