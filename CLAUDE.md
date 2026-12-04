@@ -1,0 +1,86 @@
+# MM CRM — CRM de WhatsApp com chatbot IA e disparos pagos
+
+CRM próprio da agência **MetaMarketing** (dona do app Meta) para atender clientes como a **Uma Bala** (atacado B2B de moda).
+Sem plataformas pagas de terceiros: Meta WhatsApp Cloud API + Supabase (plano gratuito) + Gemini (API gratuita) + GitHub Pages.
+Responda e escreva textos de interface sempre em **português do Brasil**.
+
+## Estrutura
+
+```
+src/                     painel React + Vite (SPA), base "/mm-crm/"
+  main.tsx               login + menu: Conversas, CRM, Disparos, Treinar bot, Números (navegação por #hash)
+  lib.ts                 cliente Supabase (chave PUBLICÁVEL), callFn(), tipos, listNumbers() (RPC), listStages()
+  Conversas.tsx          caixa de entrada em tempo real + ficha do contato ao lado
+  ContactPanel.tsx       ficha: etapa, loja, CNPJ, cidade/UF, e-mail, valor, etiquetas, opt-in, bot, notas
+  Crm.tsx                funil (kanban arrastável) / lista, KPIs, filtros, importação de CSV
+  Disparos.tsx           campanhas (lista, relatório ao vivo, pausar/retomar/cancelar), nova campanha, modelos
+  Numeros.tsx            Embedded Signup (coexistência ou número novo) + gestão dos números
+  TreinarBot.tsx         configurações do bot, base de conhecimento (FAQ/links/arquivos/texto), playground
+supabase/functions/      Edge Functions (Deno)
+  _shared/wa.ts          db, CORS, crmUser(), tokenFor(), graph(), recordOutbound()
+  whatsapp-webhook       recebe tudo da Meta (verify_jwt = false!), valida assinatura HMAC, grava, aciona o bot
+  send-message           envio manual pelo painel
+  bot-reply              resposta do bot (Gemini) com base de conhecimento; [HANDOFF] passa para humano
+  kb-ingest              transforma FAQ/link/arquivo/texto em trechos (kb_chunks)
+  wa-admin               connect_number, register_number, refresh_number, coexistence_sync, set_active, sync_templates, create_template
+  campaign-run           preview/start/pause/resume/cancel + chamada do agendador (header x-cron-key)
+supabase/migrations/     histórico do banco (já aplicado no projeto remoto, nesta ordem)
+.github/workflows/pages.yml   build + deploy no GitHub Pages a cada push na main
+```
+
+## Ambientes e IDs (não são segredos)
+
+- Painel: https://nfm-lab.github.io/mm-crm/ — repo `nfm-lab/mm-crm` (público).
+- Supabase: projeto `uma-bala-crm-whatsapp`, ref `utkdcbtjmkedpucjnbuz`, região sa-east-1, plano gratuito.
+  URL `https://utkdcbtjmkedpucjnbuz.supabase.co`. Webhook: `.../functions/v1/whatsapp-webhook`.
+- App Meta **WPUB**: App ID `1476178584703008`, dono BM **MetaMarketing** (`385832925513028`, verificada, Tech Provider).
+  Embedded Signup config_id `1055425900923382`, Graph API `v27.0`. Domínio `https://nfm-lab.github.io/` liberado no JS SDK.
+  Campos do webhook: messages, smb_message_echoes, history, smb_app_state_sync, account_update.
+- Número de teste conectado: "SAC Uma Bala" (número virtual +1 555), phone_number_id `1582555324934590`,
+  WABA `1454186872987244` (BM BM2_kissastore_Ads, compartilhada com a MetaMarketing). Modo cloud_api, CONNECTED, TIER_250.
+- Usuário do painel: tabela `crm_users` (hoje só nataliamfiorini@gmail.com). Acesso via RLS + `is_crm_user()`.
+
+## Segredos (ficam SÓ nas Edge Function Secrets do Supabase; nunca no repo)
+
+`WA_ACCESS_TOKEN` (token do system user crm-whatsapp da MetaMarketing), `WA_APP_SECRET`, `WA_VERIFY_TOKEN`, `GEMINI_API_KEY`.
+Tokens por número (Embedded Signup) ficam em `wa_business_numbers.access_token`; o painel nunca lê essa tabela,
+só a RPC `list_business_numbers()`. A chave do agendador fica em `internal_settings.cron_key`.
+
+## Comandos
+
+```bash
+npm install && npm run dev            # painel local
+npm run build                         # tsc + vite (o tsconfig só inclui src/)
+supabase link --project-ref utkdcbtjmkedpucjnbuz
+supabase functions deploy <nome>      # whatsapp-webhook precisa de --no-verify-jwt
+supabase db push                      # novas migrações (as atuais já estão aplicadas)
+```
+Push na `main` publica o painel sozinho (GitHub Actions). Funções e migrações NÃO são publicadas pelo Actions: use o CLI.
+
+## Regras de negócio importantes
+
+- Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.
+- Marketing: só envia para `marketing_opt_in = true` por padrão; `opted_out` nunca recebe.
+  O webhook marca opt-out por SAIR/PARAR/PARE/STOP/DESCADASTRAR e pelo botão "Parar promoções"; opt-in por palavras de aceite.
+- Erros Meta: 131047 = fora da janela de 24h (precisa de modelo); 131049 = limite de marketing por pessoa (não é falha nossa);
+  códigos fatais (190, 200, 10, 132000, 132001, 132005, 132007, 132015, 132016, 131031, 368) pausam a campanha.
+- Preço de referência marketing Brasil: R$ 0,3217 por entregue (`bot_settings.marketing_price_brl`).
+- `bot_settings.human_pause_minutes` = 0 (fase de testes: o bot não pausa quando um humano responde). Bot está desligado (`enabled=false`) até a base de conhecimento ser preenchida.
+- `campaign-run` envia em lotes de 120 com 8 simultâneos e se reagenda; o pg_cron `mm-crm-campaigns` roda a cada minuto.
+
+## Situação atual / bloqueios
+
+- O número principal **+55 11 96351-9647** ("Erica Uma Bala", app WhatsApp Business no celular) está na BM **Uma Bala**,
+  que está **desativada para a Plataforma do WhatsApp** (Política Comercial). Recurso/caso no suporte da Meta: `40324533747191663`.
+  Enquanto não for reativada, a coexistência desse número não funciona. **Não criar números/WABAs/ativos novos na BM Uma Bala.**
+- A conta SAC Uma Bala ainda não tem modelos aprovados; o primeiro disparo depende de criar um em Disparos → Modelos.
+- Pode ser necessário App Review (acesso avançado a whatsapp_business_messaging/management) para clientes externos.
+- Pendente: testes ponta a ponta, base de conhecimento do bot, ligar o bot.
+
+## Regras de segurança para o assistente
+
+- Nunca digitar tokens, senhas, PINs (incluindo o PIN de 2 etapas) ou chaves em campos; a usuária faz isso.
+- Nunca commitar segredos (`.env`, tokens, verify token). A chave publicável do Supabase em `src/lib.ts` é pública por design.
+- Pedir confirmação antes de enviar mensagens em nome da usuária (WhatsApp, suporte Meta, e-mail), aceitar termos,
+  disparar campanhas reais ou fazer ações irreversíveis/destrutivas no banco.
+- Commits terminam com as linhas de coautoria que a sessão indicar.

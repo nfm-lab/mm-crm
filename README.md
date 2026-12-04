@@ -1,12 +1,14 @@
-# MM CRM — painel WhatsApp
+# MM CRM — CRM de WhatsApp da MetaMarketing
 
-Painel do CRM de WhatsApp (conversas e treino do chatbot) da MetaMarketing.
+Conversas em tempo real, CRM (funil + ficha), chatbot com IA treinável e disparos pagos pela API oficial do WhatsApp.
 
-- Front-end: React + Vite, publicado no GitHub Pages: https://nfm-lab.github.io/mm-crm/
-- Back-end: Supabase (banco, login e Edge Functions). Nenhum segredo fica neste repositório; a chave usada aqui é a chave pública do Supabase, protegida por RLS.
+- Painel (React + Vite): `src/`, publicado no GitHub Pages: https://nfm-lab.github.io/mm-crm/
+- Back-end (Supabase): `supabase/functions` (Edge Functions) e `supabase/migrations` (banco).
+- Nenhum segredo fica neste repositório; a chave em `src/lib.ts` é a chave pública do Supabase, protegida por RLS.
+- Contexto completo do projeto, IDs e regras: veja `CLAUDE.md`.
 
 ```bash
 npm install
-npm run dev     # desenvolvimento
+npm run dev     # painel local
 npm run build   # gera dist/
 ```
