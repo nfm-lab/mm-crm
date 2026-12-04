@@ -4,15 +4,20 @@ import { db, graph } from "./wa.ts";
 
 export type SocialAccount = {
   page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; access_token: string;
+  login: "facebook" | "unified";
 };
+
+/** Nó que envia Direct/resposta privada: no login unificado é a conta do Instagram; no login do Facebook, a Página. */
+export const messagesNode = (acc: SocialAccount, channel: "instagram" | "messenger" | "facebook") =>
+  acc.login === "unified" && channel === "instagram" ? acc.ig_user_id! : acc.page_id;
 
 const iso = (t?: number | string | null) =>
   t == null ? new Date().toISOString() : typeof t === "number" ? new Date(t > 1e12 ? t : t * 1000).toISOString() : new Date(t).toISOString();
 
 export async function accountBy(field: "page_id" | "ig_user_id", id: string): Promise<SocialAccount | null> {
-  const { data } = await db.from("social_accounts").select("page_id, page_name, ig_user_id, ig_username, access_token")
-    .eq(field, id).eq("active", true).maybeSingle();
-  return data as SocialAccount | null;
+  const { data } = await db.from("social_accounts").select("page_id, page_name, ig_user_id, ig_username, access_token, login")
+    .eq(field, id).eq("active", true).order("login", { ascending: false }).limit(1); // 'unified' antes de 'facebook'
+  return (data?.[0] ?? null) as SocialAccount | null;
 }
 
 export const threadId = (channel: "instagram" | "messenger", pageId: string, userId: string) => `${channel}:${pageId}:${userId}`;

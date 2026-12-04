@@ -32,7 +32,7 @@ supabase/functions/      Edge Functions (Deno)
   kb-ingest              transforma FAQ/link/arquivo/texto em trechos (kb_chunks)
   wa-admin               connect_number, register_number, refresh_number, coexistence_sync, set_active, sync_templates, create_template
   campaign-run           preview/start/pause/resume/cancel + chamada do agendador (header x-cron-key); público aceita list_ids
-  social                 connect (admin), sync_comments, send_dm, reply_comment, private_reply, hide_comment, mark_read
+  social                 connect (admin, Páginas/Messenger), connect_instagram (admin, login unificado), sync_comments, send_dm, reply_comment, private_reply, hide_comment, mark_read
   calendar               OAuth do Google (verify_jwt = false; GET = retorno do Google), slots, events, book, cancel
   _shared/social.ts      eventos object=instagram|page do webhook (Direct, Messenger, comentários)
   _shared/calendar.ts    token Google, freeSlots(), bookSlot() — base para o bot agendar
@@ -77,6 +77,9 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Papéis (`crm_users.role`): `admin` cria/edita etiquetas, conecta contas/agenda e gerencia a Equipe; `agent` só usa as
   etiquetas do catálogo (`tags`). O gatilho `enforce_contact_tags` barra etiqueta nova vinda de atendente; backend/bot passam livre.
 - Listas de transmissão: `contact_lists` + `contact_list_members`; no disparo viram `audience.list_ids` (opt-in/opt-out continuam valendo).
+- Instagram conecta pela **API com login unificado** (Login do Facebook para Empresas + `bot_settings.ig_login_config_id`,
+  sem Página): `social_accounts.login = 'unified'`, `page_id = ig_user_id`, Direct/privado em `POST {ig_user_id}/messages`.
+  Página do Facebook (Messenger + comentários) continua pelo login do Facebook (`login = 'facebook'`, sem Instagram).
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.

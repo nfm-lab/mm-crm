@@ -1,16 +1,16 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { callFn, getMe, loadFbSdk, Me, sb, timeLabel } from "./lib";
 
-type Account = { page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; picture_url: string | null; subscribed: boolean; active: boolean; connected_by: string | null; created_at: string };
+type Account = { page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; picture_url: string | null; subscribed: boolean; active: boolean; connected_by: string | null; created_at: string; login: "facebook" | "unified"; token_expires_at: string | null };
 type Thread = { id: string; channel: "instagram" | "messenger"; page_id: string; user_id: string; name: string | null; username: string | null; profile_pic: string | null; last_message_at: string | null; last_inbound_at: string | null; unread: number };
 type Msg = { id: string; thread_id: string; direction: "in" | "out"; body: string | null; attachments: any; sent_by: string | null; sent_at: string };
 type Comment = { id: string; channel: "instagram" | "facebook"; page_id: string; media_id: string | null; media_caption: string | null; media_permalink: string | null; parent_id: string | null; from_name: string | null; body: string | null; direction: "in" | "out"; replied: boolean; private_replied: boolean; hidden: boolean; done: boolean; sent_by: string | null; created_at: string };
 type Tab = "direct" | "comentarios" | "contas";
 
-// Se o app usar "Login do Facebook para Empresas", coloque aqui o ID da configuração com as permissões abaixo.
-const SOCIAL_CONFIG_ID = "";
-const SCOPES = ["pages_show_list", "pages_manage_metadata", "pages_messaging", "pages_read_engagement", "pages_manage_engagement",
-  "pages_read_user_content", "instagram_basic", "instagram_manage_messages", "instagram_manage_comments", "business_management"];
+// Facebook (Messenger + comentários da Página): login do Facebook com estas permissões.
+// Instagram: "API com login unificado" (Login do Facebook para Empresas), com o ID da configuração salvo no painel.
+const PAGE_SCOPES = ["pages_show_list", "pages_manage_metadata", "pages_messaging", "pages_read_engagement", "pages_manage_engagement",
+  "pages_read_user_content", "business_management"];
 const WINDOW_MS = 24 * 3600_000;
 const CH_ICON: Record<string, string> = { instagram: "📸", messenger: "💬", facebook: "📘" };
 const threadName = (t: Thread) => t.name || (t.username ? `@${t.username}` : `${t.channel === "instagram" ? "Instagram" : "Messenger"} ${t.user_id.slice(-4)}`);
@@ -322,24 +322,55 @@ function CommentCard({ c, replies, busy, act, markDone }: {
 /* ---------- Contas conectadas ---------- */
 function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: () => void; admin: boolean }) {
   const [busy, setBusy] = useState(false);
+  const [configId, setConfigId] = useState("");
+  const [savedConfigId, setSavedConfigId] = useState("");
   const [log, setLog] = useState<{ kind: "ok" | "err" | "warn"; text: string }[]>([]);
   const add = (kind: "ok" | "err" | "warn", text: string) => setLog((l) => [{ kind, text }, ...l]);
   useEffect(() => { if (admin) loadFbSdk(); }, [admin]);
+  useEffect(() => {
+    sb.from("bot_settings").select("ig_login_config_id").eq("id", 1).single()
+      .then(({ data }) => { setConfigId(data?.ig_login_config_id ?? ""); setSavedConfigId(data?.ig_login_config_id ?? ""); });
+  }, []);
 
-  async function connect() {
+  async function saveConfigId() {
+    const v = configId.replace(/\D/g, "");
+    const { error } = await sb.from("bot_settings").update({ ig_login_config_id: v || null }).eq("id", 1);
+    if (error) return add("err", error.message);
+    setConfigId(v); setSavedConfigId(v); add("ok", "ID da configuração salvo.");
+  }
+
+  async function connectInstagram() {
+    if (!savedConfigId) return add("warn", "Salve primeiro o ID da configuração do login unificado.");
+    setBusy(true);
+    const FB = await loadFbSdk();
+    FB.login((resp: any) => {
+      const code = resp?.authResponse?.code;
+      if (!code) { add("warn", "Login cancelado na janela da Meta."); setBusy(false); return; }
+      callFn("social", { action: "connect_instagram", code }).then((r) => {
+        if (!r.accounts?.length) add("warn", "Nenhuma conta do Instagram foi autorizada. Refaça e selecione a conta profissional da loja.");
+        for (const a of r.accounts ?? []) {
+          add(a.subscribed ? "ok" : "warn", `📸 @${a.instagram}: ${a.subscribed ? "conectada e recebendo eventos" : `conectada, mas falhou a inscrição nos eventos: ${a.warning}`}`);
+        }
+        if (r.expires_at) add("warn", `O acesso vence em ${new Date(r.expires_at).toLocaleDateString("pt-BR")}. Conecte de novo antes disso.`);
+        reload();
+      }).catch((e) => add("err", e.message)).finally(() => setBusy(false));
+    }, { config_id: savedConfigId, response_type: "code", override_default_response_type: true });
+  }
+
+  async function connectPages() {
     setBusy(true);
     const FB = await loadFbSdk();
     FB.login((resp: any) => {
       const token = resp?.authResponse?.accessToken;
       if (!token) { add("warn", "Login cancelado na janela da Meta."); setBusy(false); return; }
       callFn("social", { action: "connect", user_token: token }).then((r) => {
-        if (!r.pages?.length) add("warn", "Nenhuma Página foi autorizada. Refaça e marque a Página e o Instagram da empresa.");
+        if (!r.pages?.length) add("warn", "Nenhuma Página foi autorizada. Refaça e marque a Página da empresa.");
         for (const p of r.pages ?? []) {
-          add(p.subscribed ? "ok" : "warn", `${p.page}${p.instagram ? ` + @${p.instagram}` : " (sem Instagram profissional ligado)"}: ${p.subscribed ? "conectada e recebendo eventos" : `conectada, mas falhou a inscrição: ${p.warning}`}`);
+          add(p.subscribed ? "ok" : "warn", `📘 ${p.page}: ${p.subscribed ? "conectada e recebendo eventos" : `conectada, mas falhou a inscrição: ${p.warning}`}`);
         }
         reload();
       }).catch((e) => add("err", e.message)).finally(() => setBusy(false));
-    }, SOCIAL_CONFIG_ID ? { config_id: SOCIAL_CONFIG_ID } : { scope: SCOPES.join(","), return_scopes: true, auth_type: "rerequest" });
+    }, { scope: PAGE_SCOPES.join(","), return_scopes: true, auth_type: "rerequest" });
   }
   async function act(a: Account, action: string, extra: Record<string, unknown> = {}) {
     setBusy(true);
@@ -347,26 +378,33 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
     catch (e) { add("err", (e as Error).message); }
     setBusy(false);
   }
+  const label = (a: Account) => a.login === "unified" ? `@${a.ig_username ?? a.ig_user_id}` : a.page_name;
 
   return (
     <div className="grid2">
       <div className="stack">
         <div className="card table-card">
           <table className="table static">
-            <thead><tr><th>Página / Instagram</th><th>Eventos</th><th>Conectada por</th>{admin && <th></th>}</tr></thead>
+            <thead><tr><th>Conta</th><th>Eventos</th><th>Conectada por</th>{admin && <th></th>}</tr></thead>
             <tbody>
               {accounts.map((a) => (
                 <tr key={a.page_id} className={a.active ? "" : "inactive-row"}>
                   <td className="row start">
                     {a.picture_url && <img className="avatar sm" src={a.picture_url} alt="" />}
-                    <div><b>📘 {a.page_name}</b><div className="muted small">{a.ig_username ? `📸 @${a.ig_username}` : "sem Instagram profissional ligado"}</div></div>
+                    {a.login === "unified" ? (
+                      <div><b>📸 @{a.ig_username ?? a.ig_user_id}</b>
+                        <div className="muted small">Instagram · login unificado{a.token_expires_at ? ` · vence em ${new Date(a.token_expires_at).toLocaleDateString("pt-BR")}` : ""}</div></div>
+                    ) : (
+                      <div><b>📘 {a.page_name}</b>
+                        <div className="muted small">{a.ig_username ? `📸 @${a.ig_username} · login do Facebook (obsoleto para Instagram)` : "Facebook · Messenger e comentários"}</div></div>
+                    )}
                   </td>
                   <td>{a.subscribed ? <span className="badge ready">recebendo</span> : <span className="badge error">não inscrita</span>}</td>
                   <td className="muted small">{(a.connected_by ?? "").split("@")[0]} · {new Date(a.created_at).toLocaleDateString("pt-BR")}</td>
                   {admin && (
                     <td className="actions-cell">
                       <button className="btn small-btn" disabled={busy} onClick={() => act(a, "set_active", { active: !a.active })}>{a.active ? "Pausar" : "Ativar"}</button>
-                      <button className="btn small-btn danger" disabled={busy} onClick={() => confirm(`Desconectar ${a.page_name}?`) && act(a, "disconnect")}>Desconectar</button>
+                      <button className="btn small-btn danger" disabled={busy} onClick={() => confirm(`Desconectar ${label(a)}?`) && act(a, "disconnect")}>Desconectar</button>
                     </td>
                   )}
                 </tr>
@@ -380,21 +418,38 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
 
       <div className="stack">
         <div className="card">
-          <h2>Conectar Página e Instagram</h2>
+          <h2>📸 Instagram (login unificado)</h2>
           {admin ? (
             <>
-              <p className="muted small">Entre com um perfil do Facebook que administra a Página da empresa. O Instagram precisa ser <b>profissional</b> (empresa ou criador) e estar ligado a essa Página.</p>
-              <div className="row end"><button className="btn primary" disabled={busy} onClick={connect}>{busy ? "Conectando…" : "Conectar com a Meta"}</button></div>
+              <p className="muted small">Configuração recomendada pela Meta. Não precisa de Página do Facebook: entre com o Instagram ou o Facebook e
+                escolha a conta <b>profissional</b> (empresa ou criador) da loja.</p>
+              <label className="mini">ID da configuração do login unificado
+                <div className="row">
+                  <input value={configId} inputMode="numeric" placeholder="ex.: 1234567890123456" onChange={(e) => setConfigId(e.target.value)} />
+                  <button className="btn small-btn" disabled={configId.replace(/\D/g, "") === savedConfigId} onClick={saveConfigId}>Salvar</button>
+                </div>
+              </label>
+              <div className="row end"><button className="btn primary" disabled={busy || !savedConfigId} onClick={connectInstagram}>{busy ? "Conectando…" : "Conectar Instagram"}</button></div>
+            </>
+          ) : <p className="muted">Só o administrador conecta ou desconecta contas.</p>}
+        </div>
+        <div className="card">
+          <h2>📘 Facebook (Messenger e comentários)</h2>
+          {admin ? (
+            <>
+              <p className="muted small">Entre com um perfil do Facebook que administra a Página da empresa.</p>
+              <div className="row end"><button className="btn" disabled={busy} onClick={connectPages}>{busy ? "Conectando…" : "Conectar Página"}</button></div>
             </>
           ) : <p className="muted">Só o administrador conecta ou desconecta contas.</p>}
         </div>
         <div className="card">
           <h2>Checklist no app da Meta</h2>
           <ul className="plain small muted">
-            <li>Produtos <b>Messenger</b> e <b>Instagram</b> adicionados ao app.</li>
-            <li>Webhooks: objeto <b>Page</b> (messages, message_echoes, feed) e <b>Instagram</b> (messages, comments) apontando para a mesma URL do webhook do WhatsApp.</li>
+            <li>Caso de uso do Instagram → <b>Configuração da API com login unificado</b>: adicione as permissões de mensagens e comentários
+              (instagram_basic, instagram_manage_messages, instagram_manage_comments), crie a configuração e cole o ID dela acima.</li>
+            <li>Webhooks do Instagram (messages, comments) e da Página (messages, message_echoes, feed) na mesma URL do webhook do WhatsApp.</li>
             <li>No Instagram do celular: Configurações → Mensagens → <b>Permitir acesso às mensagens</b> (ferramentas conectadas).</li>
-            <li>Para clientes fora da equipe do app, as permissões de Página/Instagram precisam de acesso avançado (App Review).</li>
+            <li>Para clientes fora da equipe do app, as permissões precisam de acesso avançado (App Review).</li>
           </ul>
         </div>
       </div>
