@@ -143,3 +143,6 @@ Ainda não testado: mensagem pelo Messenger para a Página Uma Bala (isola Insta
 só entrega eventos do Instagram ao app publicado após acesso avançado (App Review) ou exige o setup de login unificado.
 A configuração de Login para Empresas "WPUB Coexistencia" (config_id 1055425900923382, usada pelo Embedded Signup do
 WhatsApp) foi editada pela Natalia com muitas permissões extras; recomendado voltar para só as do WhatsApp antes do App Review.
+ATUALIZAÇÃO 04/12 02:59: Messenger FUNCIONA de ponta a ponta — mensagem "testeee" da Natalia para a Página Qual é o Rolê SP
+chegou via webhook (POST 200) e virou conversa em social_threads/social_messages com nome do remetente. O bloqueio é só
+das DMs do Instagram (nenhum POST). Próximo: investigar Instagram (acesso avançado/App Review ou login unificado).
