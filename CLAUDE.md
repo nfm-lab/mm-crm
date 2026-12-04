@@ -117,3 +117,16 @@ Guia completo do App Review: https://claude.ai/artifact/GJNES1eBCm6SjSm39GhUjL
 7. Criar o primeiro modelo de marketing e testar um disparo; preencher a base do bot e ligá-lo.
 8. Decidir se a Página "Qual é o Rolê SP" fica conectada ao CRM; apagar a função token-owner-check (diagnóstico desativado).
 9. Acompanhar o recurso da BM Uma Bala (caso 40324533747191663) para liberar a coexistência do número da Erica.
+10. **IMPORTANTE — migrar o Instagram para o "login unificado" (API do Instagram).** Hoje o CRM usa a "API do Instagram
+    com login do Facebook" (conta do Instagram via Página do Facebook, token da Página, `social_accounts.access_token`).
+    A Meta marca esse caminho como obsoleto: ainda funciona, mas só o login unificado recebe recursos novos.
+    Fazer DEPOIS que o CRM estiver funcionando e o App Review aprovado; antes disso, não configurar a tela
+    "Configuração da API com login unificado" no app WPUB (misturar os dois caminhos atrapalha o diagnóstico).
+    Preparar nas próximas sessões: estudar a documentação atual da Meta, plano de migração (configuração do
+    Login para Empresas com ativos do Instagram, tokens, webhooks, mudanças em `supabase/functions/social` e
+    `_shared/social.ts`, tela `src/Social.tsx`), se precisa de novo App Review e como migrar contas já conectadas
+    sem perder conversas. Apresentar o plano à Natalia antes de mudar qualquer coisa no app da Meta.
+
+Atualizado em 04/12/2026: `pages_read_engagement` e `instagram_manage_messages` foram adicionadas ao app
+("Add required messaging permissions" na API do Instagram com login do Facebook). Falta a Natalia reconectar a
+Página Uma Bala no painel (Instagram e Facebook → Conectar com a Meta) e testar uma DM.
