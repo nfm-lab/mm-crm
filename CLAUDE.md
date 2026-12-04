@@ -181,3 +181,11 @@ fallback pela Página + conversations, mesclagem no move, move rodando na conex�
 - ensureThread: com o token do login unificado, GET /{igsid}?fields=name,username,profile_pic falha com
   (#36103) Insufficient permissions → conversas novas ficam sem nome. Investigar o campo/permissão certo para o
   login unificado (ex.: recurso "Business Asset User Profile Access", ou buscar via /{ig}/conversations?fields=participants).
+
+## Para o final do projeto (backlog — não fazer antes do App Review e do CRM estável)
+- **Captura de leads com consentimento no site da Uma Bala** (umabala.com.br, atacado B2B com preço só após login):
+  pop-up/formulário oferecendo algo em troca do WhatsApp (ex.: "receba a tabela de preços do atacado"), com caixa
+  "aceito receber mensagens" → cria/atualiza contato no CRM com marketing_opt_in=true, opt_in_source="site",
+  source="site:<página>". Opcional: recuperação de carrinho só para quem consentiu; integração com Lead Ads.
+  NÃO usar "identificação de visitantes" nem tentar obter WhatsApp pelo pixel (o pixel não devolve dados pessoais;
+  mensagem sem consentimento viola LGPD e a política do WhatsApp Business e derruba a qualidade do número).
