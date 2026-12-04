@@ -3,6 +3,7 @@
 // (SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY já existem nas Edge Functions)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { handleSocialWebhook } from "../_shared/social.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -182,6 +183,12 @@ Deno.serve(async (req) => {
 
   let body: any;
   try { body = JSON.parse(raw); } catch { return new Response("bad json", { status: 400 }); }
+
+  // Instagram (Direct/comentários) e Página do Facebook (Messenger/comentários) usam o mesmo app e a mesma URL
+  if (body.object === "instagram" || body.object === "page") {
+    await handleSocialWebhook(body);
+    return new Response("ok", { status: 200 });
+  }
 
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {

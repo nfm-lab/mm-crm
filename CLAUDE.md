@@ -8,9 +8,16 @@ Responda e escreva textos de interface sempre em **português do Brasil**.
 
 ```
 src/                     painel React + Vite (SPA), base "/mm-crm/"
-  main.tsx               login + menu: Conversas, CRM, Disparos, Treinar bot, Números (navegação por #hash)
-  lib.ts                 cliente Supabase (chave PUBLICÁVEL), callFn(), tipos, listNumbers() (RPC), listStages()
-  Conversas.tsx          caixa de entrada em tempo real + ficha do contato ao lado
+  main.tsx               login + menu (navegação por #hash): Dashboard, Chat ao vivo (#conversas), Instagram e Facebook (#social),
+                         CRM, Contatos, Disparos, Agenda, Treinar bot, Números, Equipe (só admin)
+  lib.ts                 cliente Supabase (chave PUBLICÁVEL), callFn(), tipos, listNumbers() (RPC), listStages(),
+                         getMe() (papel), listTags(), listContactLists(), loadFbSdk(), downloadCsv()
+  Dashboard.tsx          KPIs, conversas por dia, funil, quem respondeu, disparos, redes (RPC crm_dashboard)
+  Conversas.tsx          "Chat ao vivo": caixa de entrada do WhatsApp em tempo real + ficha do contato ao lado
+  Contatos.tsx           filtros avançados + ações em massa, catálogo de etiquetas, listas de transmissão
+  Social.tsx             Direct do Instagram + Messenger, comentários (responder, privado, ocultar), conexão das Páginas
+  Agenda.tsx             conexão Google Agenda, disponibilidade, horários livres, agendamentos
+  Equipe.tsx             usuários do painel e papel (admin/atendente)
   ContactPanel.tsx       ficha: etapa, loja, CNPJ, cidade/UF, e-mail, valor, etiquetas, opt-in, bot, notas
   Crm.tsx                funil (kanban arrastável) / lista, KPIs, filtros, importação de CSV
   Disparos.tsx           campanhas (lista, relatório ao vivo, pausar/retomar/cancelar), nova campanha, modelos
@@ -23,7 +30,11 @@ supabase/functions/      Edge Functions (Deno)
   bot-reply              resposta do bot (Gemini) com base de conhecimento; [HANDOFF] passa para humano
   kb-ingest              transforma FAQ/link/arquivo/texto em trechos (kb_chunks)
   wa-admin               connect_number, register_number, refresh_number, coexistence_sync, set_active, sync_templates, create_template
-  campaign-run           preview/start/pause/resume/cancel + chamada do agendador (header x-cron-key)
+  campaign-run           preview/start/pause/resume/cancel + chamada do agendador (header x-cron-key); público aceita list_ids
+  social                 connect (admin), sync_comments, send_dm, reply_comment, private_reply, hide_comment, mark_read
+  calendar               OAuth do Google (verify_jwt = false; GET = retorno do Google), slots, events, book, cancel
+  _shared/social.ts      eventos object=instagram|page do webhook (Direct, Messenger, comentários)
+  _shared/calendar.ts    token Google, freeSlots(), bookSlot() — base para o bot agendar
 supabase/migrations/     histórico do banco (já aplicado no projeto remoto, nesta ordem)
 .github/workflows/pages.yml   build + deploy no GitHub Pages a cada push na main
 ```
@@ -42,7 +53,10 @@ supabase/migrations/     histórico do banco (já aplicado no projeto remoto, ne
 
 ## Segredos (ficam SÓ nas Edge Function Secrets do Supabase; nunca no repo)
 
-`WA_ACCESS_TOKEN` (token do system user crm-whatsapp da MetaMarketing), `WA_APP_SECRET`, `WA_VERIFY_TOKEN`, `GEMINI_API_KEY`.
+`WA_ACCESS_TOKEN` (token do system user crm-whatsapp da MetaMarketing), `WA_APP_SECRET`, `WA_VERIFY_TOKEN`, `GEMINI_API_KEY`,
+`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (OAuth do Google Agenda; redirect `.../functions/v1/calendar`).
+Tokens de Página (Instagram/Messenger) ficam em `social_accounts.access_token` (painel lê só a RPC `list_social_accounts()`);
+o token do Google fica em `calendar_connections` (painel lê só `calendar_status()`).
 Tokens por número (Embedded Signup) ficam em `wa_business_numbers.access_token`; o painel nunca lê essa tabela,
 só a RPC `list_business_numbers()`. A chave do agendador fica em `internal_settings.cron_key`.
 
@@ -52,13 +66,18 @@ só a RPC `list_business_numbers()`. A chave do agendador fica em `internal_sett
 npm install && npm run dev            # painel local
 npm run build                         # tsc + vite (o tsconfig só inclui src/)
 supabase link --project-ref utkdcbtjmkedpucjnbuz
-supabase functions deploy <nome>      # whatsapp-webhook precisa de --no-verify-jwt
+supabase functions deploy <nome>      # whatsapp-webhook e calendar precisam de --no-verify-jwt
 supabase db push                      # novas migrações (as atuais já estão aplicadas)
 ```
 Push na `main` publica o painel sozinho (GitHub Actions). Funções e migrações NÃO são publicadas pelo Actions: use o CLI.
 
 ## Regras de negócio importantes
 
+- Papéis (`crm_users.role`): `admin` cria/edita etiquetas, conecta contas/agenda e gerencia a Equipe; `agent` só usa as
+  etiquetas do catálogo (`tags`). O gatilho `enforce_contact_tags` barra etiqueta nova vinda de atendente; backend/bot passam livre.
+- Listas de transmissão: `contact_lists` + `contact_list_members`; no disparo viram `audience.list_ids` (opt-in/opt-out continuam valendo).
+- Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
+  última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.
 - Marketing: só envia para `marketing_opt_in = true` por padrão; `opted_out` nunca recebe.
   O webhook marca opt-out por SAIR/PARAR/PARE/STOP/DESCADASTRAR e pelo botão "Parar promoções"; opt-in por palavras de aceite.

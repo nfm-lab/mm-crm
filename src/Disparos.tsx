@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
-import { brl, BusinessNumber, callFn, Contact, displayName, listNumbers, listStages, sb, Stage } from "./lib";
+import { brl, BusinessNumber, callFn, Contact, ContactList, displayName, listContactLists, listNumbers, listStages, listTags, sb, Stage, takePresetAudience } from "./lib";
 
 type Template = { id: string; waba_id: string; name: string; language: string; category: string; status: string; components: any[]; quality: string | null };
 type Campaign = {
@@ -21,7 +21,9 @@ const headerOf = (t?: Template | null) => t?.components?.find((c: any) => c.type
 const varCount = (text: string) => new Set(text.match(/\{\{\d+\}\}/g) ?? []).size;
 
 export default function Disparos() {
-  const [tab, setTab] = useState<Tab>("campanhas");
+  // Vindo de Contatos → "Disparar para esta lista": abre direto a nova campanha com o público pronto
+  const [preset] = useState(() => takePresetAudience());
+  const [tab, setTab] = useState<Tab>(preset ? "nova" : "campanhas");
   const [numbers, setNumbers] = useState<BusinessNumber[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [openCampaign, setOpenCampaign] = useState<string | null>(null);
@@ -48,7 +50,7 @@ export default function Disparos() {
       {tab === "campanhas" && (openCampaign
         ? <CampaignDetail id={openCampaign} onBack={() => setOpenCampaign(null)} />
         : <CampaignList onOpen={setOpenCampaign} numbers={numbers} />)}
-      {tab === "nova" && <NewCampaign numbers={numbers} templates={templates}
+      {tab === "nova" && <NewCampaign numbers={numbers} templates={templates} preset={preset}
         onCreated={(id) => { setTab("campanhas"); setOpenCampaign(id); }} onGoTemplates={() => setTab("modelos")} />}
       {tab === "modelos" && <Templates numbers={numbers} templates={templates} reload={loadTemplates} />}
     </div>
@@ -221,8 +223,9 @@ function CampaignDetail({ id, onBack }: { id: string; onBack: () => void }) {
 }
 
 /* ---------- Nova campanha ---------- */
-function NewCampaign({ numbers, templates, onCreated, onGoTemplates }: {
+function NewCampaign({ numbers, templates, onCreated, onGoTemplates, preset }: {
   numbers: BusinessNumber[]; templates: Template[]; onCreated: (id: string) => void; onGoTemplates: () => void;
+  preset?: { list_ids?: string[]; tags?: string[] } | null;
 }) {
   const active = numbers.filter((n) => n.active);
   const [phone, setPhone] = useState(active[0]?.phone_number_id ?? "");
@@ -232,8 +235,10 @@ function NewCampaign({ numbers, templates, onCreated, onGoTemplates }: {
   const [headerVal, setHeaderVal] = useState("");
   const [stages, setStages] = useState<Stage[]>([]);
   const [stageIds, setStageIds] = useState<number[]>([]);
-  const [tags, setTags] = useState<string[]>([]);
+  const [tags, setTags] = useState<string[]>(preset?.tags ?? []);
   const [allTags, setAllTags] = useState<string[]>([]);
+  const [listIds, setListIds] = useState<string[]>(preset?.list_ids ?? []);
+  const [lists, setLists] = useState<ContactList[]>([]);
   const [onlyOptIn, setOnlyOptIn] = useState(true);
   const [preview, setPreview] = useState<{ total: number; eligible: number; excluded_opt_out: number; excluded_no_opt_in: number; est_cost: number | null; price: number } | null>(null);
   const [when, setWhen] = useState<"agora" | "agendar">("agora");
@@ -244,8 +249,8 @@ function NewCampaign({ numbers, templates, onCreated, onGoTemplates }: {
   useEffect(() => { if (!phone && active[0]) setPhone(active[0].phone_number_id); }, [numbers]);
   useEffect(() => {
     listStages().then(setStages);
-    sb.from("wa_contacts").select("tags").limit(5000).then(({ data }) =>
-      setAllTags([...new Set((data ?? []).flatMap((c: any) => c.tags ?? []))].sort()));
+    listTags().then((t) => setAllTags(t.map((x) => x.name)));
+    listContactLists().then(setLists);
   }, []);
 
   const waba = numbers.find((n) => n.phone_number_id === phone)?.waba_id;
@@ -256,7 +261,7 @@ function NewCampaign({ numbers, templates, onCreated, onGoTemplates }: {
   const nVars = varCount(body);
   useEffect(() => { setBodyVars(Array.from({ length: nVars }, (_, i) => bodyVars[i] ?? (i === 0 ? "{{nome}}" : ""))); setHeaderVal(""); }, [tplId]);
 
-  const audience = useMemo(() => ({ stage_ids: stageIds, tags, only_opt_in: onlyOptIn }), [stageIds, tags, onlyOptIn]);
+  const audience = useMemo(() => ({ stage_ids: stageIds, tags, list_ids: listIds, only_opt_in: onlyOptIn }), [stageIds, tags, listIds, onlyOptIn]);
   useEffect(() => {
     const t = setTimeout(() => {
       callFn("campaign-run", { action: "preview", audience, category: tpl?.category ?? "MARKETING" }).then(setPreview).catch(() => setPreview(null));
@@ -334,6 +339,13 @@ function NewCampaign({ numbers, templates, onCreated, onGoTemplates }: {
 
         <div className="card">
           <h2>2. Público</h2>
+          <div className="mini-title">Listas de transmissão (nenhuma = toda a base)</div>
+          <div className="chips">
+            {lists.length ? lists.map((l) => (
+              <button type="button" key={l.id} className={listIds.includes(l.id) ? "chip sel" : "chip"}
+                onClick={() => setListIds(listIds.includes(l.id) ? listIds.filter((x) => x !== l.id) : [...listIds, l.id])}>{l.name} ({l.members})</button>
+            )) : <span className="muted small">Nenhuma lista. Crie em Contatos → Listas de transmissão.</span>}
+          </div>
           <div className="mini-title">Etapas do funil (nenhuma = todas)</div>
           <div className="chips">
             {stages.map((s) => (

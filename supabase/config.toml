@@ -3,3 +3,7 @@ project_id = "utkdcbtjmkedpucjnbuz"
 # A Meta chama o webhook sem JWT; a autenticidade é conferida pela assinatura HMAC (WA_APP_SECRET).
 [functions.whatsapp-webhook]
 verify_jwt = false
+
+# O Google volta para esta função sem JWT (login da agenda); as ações do painel conferem o usuário no código.
+[functions.calendar]
+verify_jwt = false

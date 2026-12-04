@@ -119,7 +119,7 @@ export default function Conversas() {
     <div className={`chat-layout${selected ? " has-selected" : ""}${selected && showPanel ? " with-panel" : ""}`}>
       <aside className="contact-list">
         <div className="list-head">
-          <h2>Conversas</h2>
+          <h2>Chat ao vivo</h2>
           <input placeholder="Buscar nome, loja ou número" value={search} onChange={(e) => setSearch(e.target.value)} />
           <select value={stageFilter} onChange={(e) => setStageFilter(e.target.value ? Number(e.target.value) : "")}>
             <option value="">Todas as etapas</option>

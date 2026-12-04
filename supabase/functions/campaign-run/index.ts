@@ -9,11 +9,18 @@ import { CORS, crmUser, db, graph, json, recordOutbound, SB_URL, SERVICE_KEY, to
 const BATCH = 120;          // mensagens por execução
 const CONCURRENCY = 8;      // envios simultâneos (bem abaixo do limite de 80/s da Cloud API)
 
-type Audience = { stage_ids?: number[]; tags?: string[]; only_opt_in?: boolean; wa_ids?: string[] };
+type Audience = { stage_ids?: number[]; tags?: string[]; only_opt_in?: boolean; wa_ids?: string[]; list_ids?: string[] };
 
 async function audienceContacts(a: Audience) {
   let q = db.from("wa_contacts").select("wa_id, name, saved_name, first_name, company, city, opted_out, marketing_opt_in");
-  if (a.wa_ids?.length) q = q.in("wa_id", a.wa_ids);
+  // Listas de transmissão: o público é a soma dos membros (combinada com os demais filtros)
+  let ids = a.wa_ids ?? [];
+  if (a.list_ids?.length) {
+    const { data: members } = await db.from("contact_list_members").select("wa_id").in("list_id", a.list_ids).limit(50000);
+    ids = [...new Set([...ids, ...(members ?? []).map((m) => m.wa_id)])];
+    if (!ids.length) return { all: [], eligible: [], excluded_opt_out: 0, excluded_no_opt_in: 0 };
+  }
+  if (ids.length) q = q.in("wa_id", ids);
   if (a.stage_ids?.length) q = q.in("stage_id", a.stage_ids);
   if (a.tags?.length) q = q.overlaps("tags", a.tags);
   const { data, error } = await q.limit(20000);

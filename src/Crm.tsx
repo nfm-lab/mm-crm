@@ -1,6 +1,6 @@
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
 import ContactPanel from "./ContactPanel";
-import { brl, Contact, CONTACT_FIELDS, displayName, formatPhone, listStages, normalizePhone, sb, Stage, timeLabel } from "./lib";
+import { brl, Contact, CONTACT_FIELDS, displayName, formatPhone, getMe, listStages, listTags, normalizePhone, sb, Stage, Tag, timeLabel } from "./lib";
 
 type View = "funil" | "lista";
 
@@ -209,6 +209,12 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
   const [stageId, setStageId] = useState<number | "">("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<Tag[]>([]);
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => {
+    listTags().then((t) => { setCatalog(t); if (!t.some((x) => x.name === "importado")) setTag(""); });
+    getMe().then((m) => setAdmin(m?.role === "admin"));
+  }, []);
 
   const header = rows[0]?.map((h) => h.trim().toLowerCase()) ?? [];
   const idx = (k: string) => header.findIndex((h) => COLS[k].includes(h));
@@ -225,11 +231,17 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
     const now = new Date().toISOString();
     const records: Record<string, unknown>[] = [];
     let invalid = 0;
+    const ignoredTags = new Set<string>();
+    const known = new Set(catalog.map((t) => t.name));
     for (const r of rows.slice(1)) {
       const wa_id = normalizePhone(r[phoneCol] ?? "");
       if (!wa_id) { invalid++; continue; }
       const get = (k: string) => { const i = idx(k); return i >= 0 ? (r[i] ?? "").trim() || null : null; };
-      const tags = [tag.trim(), ...((get("tags") ?? "").split(/[,|]/).map((t) => t.trim().toLowerCase()))].filter(Boolean);
+      let tags = [tag.trim().toLowerCase(), ...((get("tags") ?? "").split(/[,|]/).map((t) => t.trim().toLowerCase()))].filter(Boolean);
+      if (!admin) { // atendentes só usam etiquetas do catálogo
+        tags.filter((t) => !known.has(t)).forEach((t) => ignoredTags.add(t));
+        tags = tags.filter((t) => known.has(t));
+      }
       records.push({
         wa_id, saved_name: get("name"), company: get("company"), email: get("email"), city: get("city"),
         state: get("state"), document: get("document"), tags: [...new Set(tags)], source: "importação", updated_at: now,
@@ -242,7 +254,7 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
       const { error } = await sb.from("wa_contacts").upsert(records.slice(i, i + 500), { onConflict: "wa_id" });
       if (error) fail += Math.min(500, records.length - i); else ok += Math.min(500, records.length - i);
     }
-    setResult(`${ok} contatos importados/atualizados${invalid ? `, ${invalid} telefones inválidos ignorados` : ""}${fail ? `, ${fail} com erro` : ""}.`);
+    setResult(`${ok} contatos importados/atualizados${invalid ? `, ${invalid} telefones inválidos ignorados` : ""}${fail ? `, ${fail} com erro` : ""}.${ignoredTags.size ? ` Etiquetas fora do catálogo ignoradas: ${[...ignoredTags].join(", ")}.` : ""}`);
     setBusy(false);
   }
 
@@ -258,7 +270,14 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
             : <div className="alert ok">{rows.length - 1} linhas encontradas. Colunas: {header.join(", ")}</div>
         )}
         <div className="grid-2">
-          <label className="mini">Etiqueta para este lote<input value={tag} onChange={(e) => setTag(e.target.value)} /></label>
+          {admin
+            ? <label className="mini">Etiqueta para este lote<input value={tag} onChange={(e) => setTag(e.target.value)} list="import-tags" />
+                <datalist id="import-tags">{catalog.map((t) => <option key={t.name} value={t.name} />)}</datalist></label>
+            : <label className="mini">Etiqueta para este lote
+                <select value={tag} onChange={(e) => setTag(e.target.value)}>
+                  <option value="">Nenhuma</option>
+                  {catalog.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                </select></label>}
           <label className="mini">Etapa do funil
             <select value={stageId} onChange={(e) => setStageId(e.target.value ? Number(e.target.value) : "")}>
               <option value="">Manter / padrão</option>

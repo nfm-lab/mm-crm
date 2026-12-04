@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { brl, Contact, CONTACT_FIELDS, displayName, formatPhone, sb, Stage, timeLabel } from "./lib";
+import { brl, Contact, CONTACT_FIELDS, displayName, formatPhone, getMe, listTags, Me, sb, Stage, Tag, tagStyle, timeLabel } from "./lib";
 
 type Note = { id: number; body: string; author_email: string | null; created_at: string };
 
@@ -12,6 +12,9 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
   const [note, setNote] = useState("");
   const [tag, setTag] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<Tag[]>([]);
+  const [me, setMe] = useState<Me | null>(null);
+  useEffect(() => { listTags().then(setCatalog); getMe().then(setMe); }, []);
 
   async function load() {
     const { data } = await sb.from("wa_contacts").select(CONTACT_FIELDS).eq("wa_id", waId).single();
@@ -26,8 +29,9 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
     if (!c) return;
     setC({ ...c, ...p });
     const { error } = await sb.from("wa_contacts").update({ ...p, updated_at: new Date().toISOString() }).eq("wa_id", waId);
+    if (error) load(); // desfaz a mudança otimista
     setSaved(error ? `Erro: ${error.message}` : "Salvo ✓");
-    setTimeout(() => setSaved(null), 1500);
+    setTimeout(() => setSaved(null), error ? 5000 : 1500);
     onChange?.();
   }
 
@@ -40,11 +44,16 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
     load();
   }
 
-  function addTag(e: FormEvent) {
-    e.preventDefault();
-    const t = tag.trim().toLowerCase();
+  function addTag(value: string) {
+    const t = value.trim().toLowerCase();
     if (!t || !c) return;
+    if (me?.role !== "admin" && !catalog.some((x) => x.name === t)) {
+      setSaved("Só o administrador cria etiquetas novas.");
+      setTimeout(() => setSaved(null), 3000);
+      return;
+    }
     patch({ tags: Array.from(new Set([...(c.tags ?? []), t])) });
+    if (!catalog.some((x) => x.name === t)) listTags().then(setCatalog);
     setTag("");
   }
 
@@ -90,13 +99,24 @@ export default function ContactPanel({ waId, stages, onChange, onClose }: {
       <div className="mini-title">Etiquetas</div>
       <div className="chips">
         {(c.tags ?? []).map((t) => (
-          <span key={t} className="chip">{t}
+          <span key={t} className="chip" style={tagStyle(catalog.find((x) => x.name === t)?.color)}>{t}
             <button onClick={() => patch({ tags: c.tags.filter((x) => x !== t) })} title="Remover">×</button>
           </span>
         ))}
-        <form onSubmit={addTag} className="chip-add">
-          <input placeholder="+ etiqueta" value={tag} onChange={(e) => setTag(e.target.value)} />
-        </form>
+        {me?.role === "admin" ? (
+          <form onSubmit={(e: FormEvent) => { e.preventDefault(); addTag(tag); }} className="chip-add">
+            <input placeholder="+ etiqueta" list="tag-catalog" value={tag} onChange={(e) => setTag(e.target.value)}
+              title="Escolha uma etiqueta ou digite uma nova (só administradores criam)" />
+            <datalist id="tag-catalog">
+              {catalog.filter((x) => !(c.tags ?? []).includes(x.name)).map((x) => <option key={x.name} value={x.name} />)}
+            </datalist>
+          </form>
+        ) : (
+          <select className="chip-select" value="" onChange={(e) => addTag(e.target.value)}>
+            <option value="">+ etiqueta</option>
+            {catalog.filter((x) => !(c.tags ?? []).includes(x.name)).map((x) => <option key={x.name} value={x.name}>{x.name}</option>)}
+          </select>
+        )}
       </div>
 
       <div className="mini-title">Marketing</div>

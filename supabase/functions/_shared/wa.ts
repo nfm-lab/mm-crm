@@ -29,6 +29,14 @@ export async function crmUser(req: Request): Promise<string | null> {
   return data.user?.email ?? "?";
 }
 
+/** O usuário do painel é administrador? (service_role conta como administrador) */
+export async function isAdmin(email: string | null): Promise<boolean> {
+  if (!email) return false;
+  if (email === "service") return true;
+  const { data } = await db.from("crm_users").select("email, role");
+  return !!data?.some((u) => u.email.toLowerCase() === email.toLowerCase() && u.role === "admin");
+}
+
 /** Token da Meta para um número: o salvo na conexão ou o token geral do app. */
 export async function tokenFor(phoneNumberId?: string | null, wabaId?: string | null): Promise<string> {
   let q = db.from("wa_business_numbers").select("access_token");

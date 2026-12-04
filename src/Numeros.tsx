@@ -1,27 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { BusinessNumber, callFn, listNumbers } from "./lib";
+import { BusinessNumber, callFn, listNumbers, loadFbSdk } from "./lib";
 
-const APP_ID = "1476178584703008";
 const CONFIG_ID = "1055425900923382";
-const GRAPH_VERSION = "v27.0";
-
-declare global {
-  interface Window { FB?: any; fbAsyncInit?: () => void }
-}
-
-function loadFbSdk(): Promise<any> {
-  return new Promise((resolve) => {
-    if (window.FB) return resolve(window.FB);
-    window.fbAsyncInit = () => {
-      window.FB.init({ appId: APP_ID, autoLogAppEvents: true, xfbml: false, version: GRAPH_VERSION });
-      resolve(window.FB);
-    };
-    const s = document.createElement("script");
-    s.src = "https://connect.facebook.net/pt_BR/sdk.js";
-    s.async = true; s.defer = true; s.crossOrigin = "anonymous";
-    document.body.appendChild(s);
-  });
-}
 
 type Session = { waba_id?: string; phone_number_id?: string; business_id?: string; event?: string };
 

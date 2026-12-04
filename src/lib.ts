@@ -141,3 +141,75 @@ export function timeLabel(iso: string | null) {
     ? d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
     : d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
 }
+
+/* ---------- Equipe, papéis e etiquetas ---------- */
+export type Me = { email: string; name: string | null; role: "admin" | "agent" };
+let mePromise: Promise<Me | null> | null = null;
+/** Usuário logado e papel (cacheado; chame resetMe() ao sair). */
+export function getMe(): Promise<Me | null> {
+  mePromise ??= Promise.resolve(sb.rpc("crm_me")).then(({ data }) => ((data as Me[] | null)?.[0] ?? null));
+  return mePromise;
+}
+export const resetMe = () => { mePromise = null; };
+
+export type Tag = { name: string; color: string; description: string | null; created_by: string | null; created_at: string };
+export async function listTags(): Promise<Tag[]> {
+  const { data } = await sb.from("tags").select("*").order("name");
+  return (data ?? []) as Tag[];
+}
+/** Cor de texto legível sobre a cor da etiqueta (fundo claro tingido). */
+export const tagStyle = (color?: string | null) =>
+  color ? { background: color + "1f", color, borderColor: color + "55" } : undefined;
+
+export type ContactList = { id: string; name: string; description: string | null; created_by: string | null; created_at: string; members?: number };
+export async function listContactLists(): Promise<ContactList[]> {
+  const { data } = await sb.from("contact_lists").select("*, contact_list_members(count)").order("name");
+  return (data ?? []).map((l: any) => ({ ...l, members: l.contact_list_members?.[0]?.count ?? 0 }));
+}
+
+/** Leva um público pronto para a tela de nova campanha. */
+export function presetCampaignAudience(a: { list_ids?: string[]; tags?: string[] }) {
+  sessionStorage.setItem("mmcrm:preset-audience", JSON.stringify(a));
+  location.hash = "disparos";
+}
+export function takePresetAudience(): { list_ids?: string[]; tags?: string[] } | null {
+  const raw = sessionStorage.getItem("mmcrm:preset-audience");
+  if (!raw) return null;
+  sessionStorage.removeItem("mmcrm:preset-audience");
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+/** Baixa linhas como CSV (abre certo no Excel em português). */
+export function downloadCsv(name: string, rows: (string | number | null | undefined)[][]) {
+  const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const blob = new Blob(["﻿" + rows.map((r) => r.map(esc).join(";")).join("\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ---------- SDK da Meta (Embedded Signup e login das Páginas/Instagram) ---------- */
+export const META_APP_ID = "1476178584703008";
+const GRAPH_VERSION = "v27.0";
+
+declare global {
+  interface Window { FB?: any; fbAsyncInit?: () => void }
+}
+
+let fbPromise: Promise<any> | null = null;
+export function loadFbSdk(): Promise<any> {
+  return fbPromise ??= new Promise((resolve) => {
+    if (window.FB) return resolve(window.FB);
+    window.fbAsyncInit = () => {
+      window.FB.init({ appId: META_APP_ID, autoLogAppEvents: true, xfbml: false, version: GRAPH_VERSION });
+      resolve(window.FB);
+    };
+    const s = document.createElement("script");
+    s.src = "https://connect.facebook.net/pt_BR/sdk.js";
+    s.async = true; s.defer = true; s.crossOrigin = "anonymous";
+    document.body.appendChild(s);
+  });
+}
+

@@ -1,30 +1,41 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Session } from "@supabase/supabase-js";
-import { sb } from "./lib";
+import { getMe, Me, resetMe, sb } from "./lib";
 import Login from "./Login";
 import Conversas from "./Conversas";
 import TreinarBot from "./TreinarBot";
 import Crm from "./Crm";
 import Disparos from "./Disparos";
 import Numeros from "./Numeros";
+import Dashboard from "./Dashboard";
+import Contatos from "./Contatos";
+import Agenda from "./Agenda";
+import Social from "./Social";
+import Equipe from "./Equipe";
 import "./style.css";
 
-type Page = "conversas" | "crm" | "disparos" | "bot" | "numeros";
-const PAGES: { id: Page; label: string; icon: string }[] = [
-  { id: "conversas", label: "Conversas", icon: "💬" },
+type Page = "dashboard" | "conversas" | "social" | "crm" | "contatos" | "disparos" | "agenda" | "bot" | "numeros" | "equipe";
+const PAGES: { id: Page; label: string; icon: string; adminOnly?: boolean }[] = [
+  { id: "dashboard", label: "Dashboard", icon: "📊" },
+  { id: "conversas", label: "Chat ao vivo", icon: "💬" },
+  { id: "social", label: "Instagram e Facebook", icon: "📸" },
   { id: "crm", label: "CRM", icon: "📇" },
+  { id: "contatos", label: "Contatos", icon: "👥" },
   { id: "disparos", label: "Disparos", icon: "📣" },
+  { id: "agenda", label: "Agenda", icon: "📅" },
   { id: "bot", label: "Treinar bot", icon: "🤖" },
   { id: "numeros", label: "Números", icon: "📱" },
+  { id: "equipe", label: "Equipe", icon: "🔑", adminOnly: true },
 ];
 
 function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
   const [page, setPage] = useState<Page>(() => {
     const h = location.hash.replace("#", "") as Page;
-    return PAGES.some((p) => p.id === h) ? h : "conversas";
+    return PAGES.some((p) => p.id === h) ? h : "dashboard";
   });
 
   useEffect(() => {
@@ -34,8 +45,10 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!session) { setAllowed(null); return; }
+    resetMe();
+    if (!session) { setAllowed(null); setMe(null); return; }
     sb.rpc("is_crm_user").then(({ data }) => setAllowed(!!data));
+    getMe().then(setMe);
   }, [session]);
 
   useEffect(() => { if (location.hash.replace("#", "") !== page) location.hash = page; }, [page]);
@@ -67,17 +80,22 @@ function App() {
     <div className="app">
       <nav className="sidebar">
         <div className="brand">💬 <span>MM CRM</span></div>
-        {PAGES.map((p) => (
+        {PAGES.filter((p) => !p.adminOnly || me?.role === "admin").map((p) => (
           <button key={p.id} className={page === p.id ? "nav active" : "nav"} onClick={() => setPage(p.id)}>
             <span className="nav-icon">{p.icon}</span><span className="nav-label">{p.label}</span>
           </button>
         ))}
         <div className="grow" />
-        <div className="user muted" title={session.user.email}>{session.user.email}</div>
+        <div className="user muted" title={session.user.email}>{session.user.email}{me && <div>{me.role === "admin" ? "Administrador" : "Atendente"}</div>}</div>
         <button className="nav" onClick={() => sb.auth.signOut()}>Sair</button>
       </nav>
       <main className="main">
+        {page === "dashboard" && <Dashboard go={(p) => setPage(p as Page)} />}
         {page === "conversas" && <Conversas />}
+        {page === "social" && <Social />}
+        {page === "contatos" && <Contatos />}
+        {page === "agenda" && <Agenda />}
+        {page === "equipe" && <Equipe />}
         {page === "crm" && <Crm />}
         {page === "disparos" && <Disparos />}
         {page === "bot" && <TreinarBot />}
