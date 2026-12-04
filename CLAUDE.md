@@ -130,3 +130,16 @@ Guia completo do App Review: https://claude.ai/artifact/GJNES1eBCm6SjSm39GhUjL
 Atualizado em 04/12/2026: `pages_read_engagement` e `instagram_manage_messages` foram adicionadas ao app
 ("Add required messaging permissions" na API do Instagram com login do Facebook). Falta a Natalia reconectar a
 Página Uma Bala no painel (Instagram e Facebook → Conectar com a Meta) e testar uma DM.
+
+Diagnóstico Instagram/Messenger (04/12/2026, madrugada) — DMs de teste da Natalia (admin do app) para @qualeorolesp
+NÃO geram nenhum POST no webhook (logs só mostram os GETs de verificação). Já conferido/feito:
+- App subscriptions (Graph /app/subscriptions): instagram {messages, comments}, page {feed, message_echoes, messages}, WABA ok, todos ativos.
+- Páginas Uma Bala e Qual é o Rolê SP: /{page}/subscribed_apps com messages, message_echoes, messaging_postbacks, feed.
+- Contas do Instagram: POST /{ig_user_id}/subscribed_apps?subscribed_fields=messages,comments → success (feito manualmente;
+  o botão "Conectar com a Meta" em supabase/functions/social NÃO faz isso ainda → incluir no connect).
+- Permissões de mensagens do Instagram adicionadas ao app; "Permitir acesso às mensagens" ligado no Instagram.
+- O app aparece no painel da Meta como "configuração da API com login unificado" (ver item 10).
+Ainda não testado: mensagem pelo Messenger para a Página Uma Bala (isola Instagram vs app). Hipótese principal: a Meta
+só entrega eventos do Instagram ao app publicado após acesso avançado (App Review) ou exige o setup de login unificado.
+A configuração de Login para Empresas "WPUB Coexistencia" (config_id 1055425900923382, usada pelo Embedded Signup do
+WhatsApp) foi editada pela Natalia com muitas permissões extras; recomendado voltar para só as do WhatsApp antes do App Review.
