@@ -151,3 +151,7 @@ sucesso, então o objeto instagram entrega. @qualeorolesp e @umabala.oficial adi
 (Funções do app) — status Pendente até cada conta aceitar em instagram.com → Configurações → Apps e sites → Convites de
 testador. Depois de aceitar, testar DM de novo. Ainda não criada a configuração de Login para Empresas do login unificado
 (passo 1 da aba), que exige mudar o botão de conexão em src/Social.tsx — fica para o plano do item 10.
+RESOLVIDO 04/12 03:14: DM do Instagram chegou ao CRM ("Tes", de @nataliafiorini para @qualeorolesp) e virou conversa.
+A causa era a função "Testador do Instagram": até o App Review, cada conta do Instagram conectada precisa ser adicionada
+em Funções do app → Testador do Instagram e aceitar em instagram.com → Configurações → Apps e sites → Convites do testador.
+Instagram, Messenger e WhatsApp funcionando de ponta a ponta. Próximo: gravar os vídeos e seguir o guia do App Review.
