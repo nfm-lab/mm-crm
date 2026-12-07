@@ -85,6 +85,11 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Perfil de quem manda Direct (`instagramProfile()` em `_shared/social.ts`): token unificado → token da Página ligada →
   `/{ig}/conversations?platform=instagram&user_id=` (só o @). O log da função diz o caminho ("perfil instagram ... via X").
   Conversa sem nome é completada na próxima mensagem; botão "Atualizar nomes" (Contas) faz o backfill.
+- Bot nas redes (`bot-reply` modos `social_dm` e `social_comment`, acionados pelo webhook): liga por conta em Instagram e Facebook → Contas
+  (`social_accounts.bot_dm`, `bot_comments` = off|public|private, RPC admin `set_social_bot`), pausa por conversa
+  (`social_threads.bot_enabled`, botão 🤖 no topo da conversa; handoff pausa sozinho). Modo teste: `bot_settings.social_test_users`
+  (@ ou nomes; vazio = todos). Comentário: só os principais, 1 vez (`social_comments.bot_replied`); sem resposta na base fica para a
+  equipe. Facebook: resposta pública exige pages_manage_engagement (fora do app) → sempre privada. Também depende de `bot_settings.enabled`.
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.

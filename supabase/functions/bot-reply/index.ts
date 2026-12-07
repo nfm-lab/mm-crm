@@ -1,10 +1,13 @@
 // Chatbot do CRM (Gemini + base de conhecimento)
 // Modo "reply": chamado pelo webhook com a service role; responde o cliente no WhatsApp.
+// Modo "social_dm":      chamado pelo webhook; responde Direct do Instagram / Messenger (conta com bot_dm ligado).
+// Modo "social_comment": chamado pelo webhook; responde comentário (público no Instagram, privado no Direct/Messenger).
 // Modo "test":  chamado pelo painel (usuário logado); só devolve a resposta, não envia nada.
 // Secrets: GEMINI_API_KEY, WA_ACCESS_TOKEN
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { graph, recordOutbound, tokenFor } from "../_shared/wa.ts";
+import { accountBy, ensureThread, messagesNode } from "../_shared/social.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -63,23 +66,31 @@ async function gemini(model: string, system: string, turns: Turn[]): Promise<str
   return (out.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("").trim();
 }
 
-function systemPrompt(instructions: string, kb: string) {
+type Channel = "whatsapp" | "dm" | "comment";
+const STYLE: Record<Channel, string> = {
+  whatsapp: "Respostas curtas, próprias para WhatsApp.",
+  dm: "Respostas curtas, próprias para o Direct do Instagram / Messenger.",
+  comment: "Você está respondendo um COMENTÁRIO PÚBLICO num post: no máximo 2 frases, simpático, sem pedir nem expor dados pessoais " +
+    "(telefone, CNPJ, endereço, pedidos). Se a dúvida exigir detalhes, convide a pessoa a chamar no Direct.",
+};
+
+function systemPrompt(instructions: string, kb: string, channel: Channel = "whatsapp") {
   return `${instructions}
 
 Regras:
 - Use somente as informações da BASE DE CONHECIMENTO abaixo para fatos sobre a loja (produtos, preços, prazos, políticas).
 - Se a base não tiver a resposta, ou o cliente pedir para falar com uma pessoa, ou for reclamação, responda exatamente ${HANDOFF}
-- Respostas curtas, próprias para WhatsApp. Não invente links, preços nem prazos.
+- ${STYLE[channel]} Não invente links, preços nem prazos.
 
 BASE DE CONHECIMENTO:
 ${kb || "(vazia)"}`;
 }
 
-async function answer(turns: Turn[]) {
+async function answer(turns: Turn[], channel: Channel = "whatsapp") {
   const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
   const lastUser = [...turns].reverse().find((t) => t.role === "user")?.text ?? "";
   const kb = await knowledge(lastUser);
-  const reply = await gemini(s.model || "gemini-flash-latest", systemPrompt(s.instructions, kb.text), turns);
+  const reply = await gemini(s.model || "gemini-flash-latest", systemPrompt(s.instructions, kb.text, channel), turns);
   return { settings: s, reply, sources: kb.titles };
 }
 
@@ -137,6 +148,110 @@ async function replyToContact(waId: string, phoneNumberId: string) {
   return { replied: true };
 }
 
+/* ---------- Instagram / Messenger ---------- */
+
+const norm = (v?: string | null) => (v ?? "").trim().replace(/^@/, "").toLowerCase();
+/** Modo teste: com a lista preenchida, o bot só responde quem está nela (por @ ou nome). */
+function allowedForTest(list: string[] | null | undefined, ...who: (string | null | undefined)[]) {
+  const l = (list ?? []).map(norm).filter(Boolean);
+  if (!l.length) return true;
+  return who.some((w) => w && l.includes(norm(w)));
+}
+
+async function sendSocialDm(acc: any, thread: any, text: string) {
+  const r = await graph(`${messagesNode(acc, thread.channel)}/messages`, acc.access_token, {
+    method: "POST", body: { recipient: { id: thread.user_id }, messaging_type: "RESPONSE", message: { text } },
+  });
+  const now = new Date().toISOString();
+  // sem ignoreDuplicates: se o eco da Meta chegou antes, corrige o autor para "bot"
+  if (r.message_id) await db.from("social_messages").upsert({ id: r.message_id, thread_id: thread.id, direction: "out",
+    body: text, sent_by: "bot", sent_at: now, payload: r }, { onConflict: "id" });
+  await db.from("social_threads").update({ last_message_at: now, unread: 0 }).eq("id", thread.id);
+}
+
+async function replySocialDm(threadId: string, mid?: string) {
+  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
+  if (!s?.enabled) return { skipped: "bot desligado" };
+  const { data: t } = await db.from("social_threads").select("*").eq("id", threadId).single();
+  if (!t) return { skipped: "conversa não encontrada" };
+  if (!t.bot_enabled) return { skipped: "bot pausado nesta conversa" };
+  const acc = await accountBy("page_id", t.page_id);
+  if (!acc?.bot_dm) return { skipped: "bot desligado no Direct desta conta" };
+  if (!allowedForTest(s.social_test_users, t.username, t.name)) return { skipped: "fora da lista de teste" };
+
+  // espera um pouco: o cliente costuma mandar várias mensagens seguidas; só a última dispara a resposta
+  await new Promise((r) => setTimeout(r, 4000));
+  const { data: msgs } = await db.from("social_messages").select("id, direction, body, sent_by, sent_at")
+    .eq("thread_id", threadId).order("sent_at", { ascending: false }).limit(14);
+  const recent = (msgs ?? []).reverse();
+  const last = recent[recent.length - 1];
+  if (!last || last.direction !== "in") return { skipped: "última mensagem não é do cliente" };
+  if (mid && last.id !== mid) return { skipped: "chegou mensagem mais nova" };
+
+  const pauseMin = Number(s.human_pause_minutes ?? 0);
+  const humanRecent = pauseMin > 0 && recent.some((m) => m.direction === "out" && m.sent_by !== "bot" &&
+    new Date(m.sent_at).getTime() > Date.now() - pauseMin * 60_000);
+  if (humanRecent) return { skipped: "atendimento humano em andamento" };
+
+  const handoffSocial = async (reason: string) => {
+    if (s.handoff_message) await sendSocialDm(acc, t, s.handoff_message);
+    await db.from("social_threads").update({ bot_enabled: false }).eq("id", t.id);
+    return { handoff: true, reason };
+  };
+  const text = (last.body ?? "").toLowerCase();
+  if ((s.handoff_keywords ?? []).some((k: string) => k && text.includes(k.toLowerCase()))) return await handoffSocial("palavra-chave");
+
+  const turns: Turn[] = recent.filter((m) => m.body && !/^\[[^\]]+\]$/.test(m.body))
+    .map((m) => ({ role: m.direction === "in" ? "user" : "model", text: m.body }));
+  while (turns.length && turns[0].role !== "user") turns.shift();
+  if (!turns.length) return { skipped: "sem texto" };
+  const { reply } = await answer(turns, "dm");
+  if (!reply || reply.includes(HANDOFF)) return await handoffSocial("sem resposta na base");
+  await sendSocialDm(acc, t, reply);
+  return { replied: true };
+}
+
+async function replySocialComment(commentId: string) {
+  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
+  if (!s?.enabled) return { skipped: "bot desligado" };
+  const { data: c } = await db.from("social_comments").select("*").eq("id", commentId).single();
+  if (!c || c.direction !== "in" || c.bot_replied || c.replied || c.private_replied || c.hidden) return { skipped: "comentário já tratado" };
+  const acc = await accountBy("page_id", c.page_id);
+  const mode = acc?.bot_comments ?? "off";
+  if (!acc || mode === "off") return { skipped: "bot desligado nos comentários desta conta" };
+  if (!allowedForTest(s.social_test_users, c.from_name)) return { skipped: "fora da lista de teste" };
+  // marca antes de responder: o webhook pode repetir o evento
+  const { data: claimed } = await db.from("social_comments").update({ bot_replied: true })
+    .eq("id", c.id).eq("bot_replied", false).select("id");
+  if (!claimed?.length) return { skipped: "já em resposta" };
+
+  const context = c.media_caption ? `(Comentário no post com a legenda: "${String(c.media_caption).slice(0, 400)}")\n` : "";
+  const { reply } = await answer([{ role: "user", text: `${context}${c.body ?? ""}` }], mode === "public" ? "comment" : "dm");
+  if (!reply || reply.includes(HANDOFF)) return { skipped: "sem resposta na base (fica para a equipe)" };
+
+  const now = new Date().toISOString();
+  // Facebook: resposta pública exige pages_manage_engagement (não está no app) → usa a resposta privada
+  if (mode === "public" && c.channel === "instagram") {
+    const r = await graph(`${c.id}/replies`, acc.access_token, { method: "POST", body: { message: reply } });
+    if (r.id) await db.from("social_comments").upsert({ id: r.id, channel: c.channel, page_id: c.page_id, media_id: c.media_id,
+      media_caption: c.media_caption, media_permalink: c.media_permalink, parent_id: c.id, from_id: acc.ig_user_id,
+      from_name: acc.ig_username, body: reply, direction: "out", sent_by: "bot", created_at: now }, { onConflict: "id" });
+    await db.from("social_comments").update({ replied: true }).eq("id", c.id);
+    return { replied: "público" };
+  }
+  const r = await graph(`${messagesNode(acc, c.channel)}/messages`, acc.access_token, {
+    method: "POST", body: { recipient: { comment_id: c.id }, message: { text: reply } },
+  });
+  await db.from("social_comments").update({ private_replied: true }).eq("id", c.id);
+  if (r.recipient_id && r.message_id) {
+    const tid = await ensureThread(acc, c.channel === "instagram" ? "instagram" : "messenger", r.recipient_id);
+    await db.from("social_messages").upsert({ id: r.message_id, thread_id: tid, direction: "out", body: reply,
+      sent_by: "bot", sent_at: now, payload: { ...r, from_comment: c.id } }, { onConflict: "id" });
+    await db.from("social_threads").update({ last_message_at: now }).eq("id", tid);
+  }
+  return { replied: "privado" };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "use POST" }, 405);
@@ -148,6 +263,10 @@ Deno.serve(async (req) => {
     if (input.mode === "reply") {
       if (token !== SERVICE_KEY) return json({ error: "não autorizado" }, 401);
       return json(await replyToContact(input.wa_id, input.phone_number_id));
+    }
+    if (input.mode === "social_dm" || input.mode === "social_comment") {
+      if (token !== SERVICE_KEY) return json({ error: "não autorizado" }, 401);
+      return json(input.mode === "social_dm" ? await replySocialDm(input.thread_id, input.mid) : await replySocialComment(input.comment_id));
     }
     if (input.mode === "test") {
       const user = createClient(SB_URL, ANON_KEY, { global: { headers: { Authorization: `Bearer ${token}` } } });

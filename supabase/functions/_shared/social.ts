@@ -5,7 +5,19 @@ import { db, graph } from "./wa.ts";
 export type SocialAccount = {
   page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; access_token: string;
   login: "facebook" | "unified"; linked_page_id?: string | null;
+  bot_dm?: boolean; bot_comments?: "off" | "public" | "private";
 };
+
+/** Chamadas ao bot (bot-reply) feitas pelo webhook; o webhook espera em segundo plano (EdgeRuntime.waitUntil). */
+export const socialBotQueue: Promise<unknown>[] = [];
+function triggerSocialBot(payload: Record<string, unknown>) {
+  socialBotQueue.push(fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/bot-reply`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).then((r) => r.text()).then((t) => console.log("bot social", JSON.stringify(payload), t))
+    .catch((e) => console.error("bot social falhou", e)));
+}
 
 /** Nó que envia Direct/resposta privada: no login unificado é a conta do Instagram; no login do Facebook, a Página. */
 export const messagesNode = (acc: SocialAccount, channel: "instagram" | "messenger" | "facebook") =>
@@ -15,7 +27,7 @@ const iso = (t?: number | string | null) =>
   t == null ? new Date().toISOString() : typeof t === "number" ? new Date(t > 1e12 ? t : t * 1000).toISOString() : new Date(t).toISOString();
 
 export async function accountBy(field: "page_id" | "ig_user_id", id: string): Promise<SocialAccount | null> {
-  const { data } = await db.from("social_accounts").select("page_id, page_name, ig_user_id, ig_username, access_token, login, linked_page_id")
+  const { data } = await db.from("social_accounts").select("page_id, page_name, ig_user_id, ig_username, access_token, login, linked_page_id, bot_dm, bot_comments")
     .eq(field, id).eq("active", true).order("login", { ascending: false }).limit(1); // 'unified' antes de 'facebook'
   return (data?.[0] ?? null) as SocialAccount | null;
 }
@@ -120,6 +132,7 @@ async function handleMessaging(acc: SocialAccount, channel: "instagram" | "messe
   await db.from("social_threads").update(echo
     ? { last_message_at: at, unread: 0 }
     : { last_message_at: at, last_inbound_at: at, unread: (t?.unread ?? 0) + 1 }).eq("id", tid);
+  if (!echo && acc.bot_dm && msg.text) triggerSocialBot({ mode: "social_dm", thread_id: tid, mid: msg.mid });
 }
 
 async function saveComment(row: Record<string, unknown>) {
@@ -152,6 +165,7 @@ export async function handleSocialWebhook(body: any) {
             created_at: iso(entry.time), payload: v,
           });
           if (v.media?.id && !own) await fillMedia(acc, v.media.id).catch(() => {});
+          if (!own && !v.parent_id && v.text && acc.bot_comments && acc.bot_comments !== "off") triggerSocialBot({ mode: "social_comment", comment_id: v.id });
         }
         if (!isIg && ch.field === "feed" && v.item === "comment") {
           if (v.verb === "remove") { await db.from("social_comments").update({ hidden: true }).eq("id", v.comment_id); continue; }
@@ -164,6 +178,10 @@ export async function handleSocialWebhook(body: any) {
             from_id: v.from?.id ?? null, from_name: v.from?.name ?? null, body: v.message ?? null,
             direction: own ? "out" : "in", sent_by: own ? "app" : null, created_at: iso(v.created_time ?? entry.time), payload: v,
           });
+          const top = !v.parent_id || v.parent_id === v.post_id;
+          if (!own && top && v.verb === "add" && v.message && acc.bot_comments && acc.bot_comments !== "off") {
+            triggerSocialBot({ mode: "social_comment", comment_id: v.comment_id });
+          }
         }
       }
     } catch (e) {

@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { callFn, getMe, loadFbSdk, Me, sb, timeLabel } from "./lib";
 
-type Account = { page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; picture_url: string | null; subscribed: boolean; active: boolean; connected_by: string | null; created_at: string; login: "facebook" | "unified"; token_expires_at: string | null };
-type Thread = { id: string; channel: "instagram" | "messenger"; page_id: string; user_id: string; name: string | null; username: string | null; profile_pic: string | null; last_message_at: string | null; last_inbound_at: string | null; unread: number };
+type Account = { page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; picture_url: string | null; subscribed: boolean; active: boolean; connected_by: string | null; created_at: string; login: "facebook" | "unified"; token_expires_at: string | null; bot_dm: boolean; bot_comments: "off" | "public" | "private" };
+type Thread = { id: string; channel: "instagram" | "messenger"; page_id: string; user_id: string; name: string | null; username: string | null; profile_pic: string | null; last_message_at: string | null; last_inbound_at: string | null; unread: number; bot_enabled: boolean };
 type Msg = { id: string; thread_id: string; direction: "in" | "out"; body: string | null; attachments: any; sent_by: string | null; sent_at: string };
 type Comment = { id: string; channel: "instagram" | "facebook"; page_id: string; media_id: string | null; media_caption: string | null; media_permalink: string | null; parent_id: string | null; from_name: string | null; body: string | null; direction: "in" | "out"; replied: boolean; private_replied: boolean; hidden: boolean; done: boolean; sent_by: string | null; created_at: string };
 type Tab = "direct" | "comentarios" | "contas";
@@ -154,12 +154,20 @@ function Direct({ accounts }: { accounts: Account[] }) {
                 <b>{threadName(thread)}</b>
                 <div className="muted small">{CH_ICON[thread.channel]} {thread.channel === "instagram" ? `Instagram · @${acc?.ig_username ?? ""}` : `Messenger · ${acc?.page_name ?? ""}`}</div>
               </div>
+              {acc?.bot_dm && (
+                <button className={`btn small-btn${thread.bot_enabled ? "" : " danger"}`}
+                  title={thread.bot_enabled ? "O bot responde esta conversa. Clique para pausar e atender você." : "Bot pausado nesta conversa (atendimento humano). Clique para devolver ao bot."}
+                  onClick={async () => {
+                    const { error } = await sb.from("social_threads").update({ bot_enabled: !thread.bot_enabled }).eq("id", thread.id);
+                    if (error) setErr(error.message); else loadThreads();
+                  }}>🤖 {thread.bot_enabled ? "Bot ligado" : "Bot pausado"}</button>
+              )}
               {thread.username && thread.channel === "instagram" && <a className="btn small-btn" href={`https://instagram.com/${thread.username}`} target="_blank" rel="noreferrer">Ver perfil</a>}
             </header>
             <div className="messages scroll">
               {msgs.map((m) => (
                 <div key={m.id} className={m.direction === "in" ? "bubble in" : "bubble out"}>
-                  {m.direction === "out" && m.sent_by && <div className="sender">{m.sent_by.startsWith("agent:") ? `👤 ${m.sent_by.slice(6).split("@")[0]}` : m.sent_by === "app" ? "📱 App da Meta" : ""}</div>}
+                  {m.direction === "out" && m.sent_by && <div className="sender">{m.sent_by.startsWith("agent:") ? `👤 ${m.sent_by.slice(6).split("@")[0]}` : m.sent_by === "app" ? "📱 App da Meta" : m.sent_by === "bot" ? "🤖 Bot" : ""}</div>}
                   <div className="text">{m.body}</div>
                   {Array.isArray(m.attachments) && m.attachments.map((a: any, i: number) => a.payload?.url && (
                     a.type === "image" ? <img key={i} className="att-img" src={a.payload.url} alt="" /> : <a key={i} href={a.payload.url} target="_blank" rel="noreferrer" className="small">abrir {a.type}</a>
@@ -327,10 +335,31 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
   const [log, setLog] = useState<{ kind: "ok" | "err" | "warn"; text: string }[]>([]);
   const add = (kind: "ok" | "err" | "warn", text: string) => setLog((l) => [{ kind, text }, ...l]);
   useEffect(() => { if (admin) loadFbSdk(); }, [admin]);
+  const [botOn, setBotOn] = useState<boolean | null>(null);
+  const [testUsers, setTestUsers] = useState("");
+  const [savedTestUsers, setSavedTestUsers] = useState("");
   useEffect(() => {
-    sb.from("bot_settings").select("ig_login_config_id").eq("id", 1).single()
-      .then(({ data }) => { setConfigId(data?.ig_login_config_id ?? ""); setSavedConfigId(data?.ig_login_config_id ?? ""); });
+    sb.from("bot_settings").select("ig_login_config_id, enabled, social_test_users").eq("id", 1).single()
+      .then(({ data }) => {
+        setConfigId(data?.ig_login_config_id ?? ""); setSavedConfigId(data?.ig_login_config_id ?? "");
+        setBotOn(!!data?.enabled);
+        const t = (data?.social_test_users ?? []).join(", "); setTestUsers(t); setSavedTestUsers(t);
+      });
   }, []);
+
+  async function saveTestUsers() {
+    const list = testUsers.split(/[,\n]/).map((x) => x.trim().replace(/^@/, "")).filter(Boolean);
+    const { error } = await sb.from("bot_settings").update({ social_test_users: list }).eq("id", 1);
+    if (error) return add("err", error.message);
+    const t = list.join(", "); setTestUsers(t); setSavedTestUsers(t);
+    add("ok", list.length ? `Modo teste: o bot só responde ${list.map((x) => "@" + x).join(", ")}.` : "Lista de teste vazia: o bot responde todo mundo nas contas em que estiver ligado.");
+  }
+  async function setBot(a: Account, bot_dm: boolean, bot_comments: Account["bot_comments"]) {
+    if (!savedTestUsers && (bot_dm || bot_comments !== "off") &&
+      !confirm(`A lista de teste está vazia: o bot vai responder TODOS os clientes de ${label(a)}. Continuar?`)) return;
+    const { error } = await sb.rpc("set_social_bot", { p_page_id: a.page_id, p_bot_dm: bot_dm, p_bot_comments: bot_comments });
+    if (error) add("err", error.message); else reload();
+  }
 
   async function saveConfigId() {
     const v = configId.replace(/\D/g, "");
@@ -385,7 +414,7 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
       <div className="stack">
         <div className="card table-card">
           <table className="table static">
-            <thead><tr><th>Conta</th><th>Eventos</th><th>Conectada por</th>{admin && <th></th>}</tr></thead>
+            <thead><tr><th>Conta</th><th>Eventos</th><th>🤖 Bot</th><th>Conectada por</th>{admin && <th></th>}</tr></thead>
             <tbody>
               {accounts.map((a) => (
                 <tr key={a.page_id} className={a.active ? "" : "inactive-row"}>
@@ -400,6 +429,19 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
                     )}
                   </td>
                   <td>{a.subscribed ? <span className="badge ready">recebendo</span> : <span className="badge error">não inscrita</span>}</td>
+                  <td className="small">
+                    {admin ? (
+                      <div className="stack tight">
+                        <label className="row start"><input type="checkbox" checked={a.bot_dm} onChange={(e) => setBot(a, e.target.checked, a.bot_comments)} />
+                          {a.login === "unified" ? "Direct" : "Messenger"}</label>
+                        <select value={a.bot_comments} onChange={(e) => setBot(a, a.bot_dm, e.target.value as Account["bot_comments"])}>
+                          <option value="off">Comentários: não</option>
+                          {a.login === "unified" && <option value="public">Comentários: resposta pública</option>}
+                          <option value="private">Comentários: resposta no {a.login === "unified" ? "Direct" : "Messenger"}</option>
+                        </select>
+                      </div>
+                    ) : <span className="muted">{a.bot_dm || a.bot_comments !== "off" ? "ligado" : "desligado"}</span>}
+                  </td>
                   <td className="muted small">{(a.connected_by ?? "").split("@")[0]} · {new Date(a.created_at).toLocaleDateString("pt-BR")}</td>
                   {admin && (
                     <td className="actions-cell">
@@ -414,6 +456,22 @@ function Accounts({ accounts, reload, admin }: { accounts: Account[]; reload: ()
           {!accounts.length && <p className="muted pad">Nenhuma conta conectada.</p>}
         </div>
         {log.map((l, i) => <div key={i} className={`alert ${l.kind}`}>{l.text}</div>)}
+        <div className="card">
+          <h2>🤖 Bot no Instagram e no Messenger</h2>
+          {botOn === false && <div className="alert warn slim">O bot está <b>desligado</b> no geral. Ligue em <a href="#bot">Treinar bot</a> depois de preencher a base de conhecimento.</div>}
+          <p className="muted small">Ligue por conta na tabela acima. Usa as mesmas instruções e base de conhecimento do WhatsApp. Responde só dentro
+            das 24h da última mensagem do cliente. Quando não sabe a resposta, manda a mensagem de transferência e pausa o bot naquela
+            conversa (o botão 🤖 no topo da conversa liga de novo). Comentário sem resposta na base fica para a equipe.
+            No Facebook a resposta a comentários é sempre no Messenger.</p>
+          {admin && (
+            <label className="mini">Modo teste: só responder estes @ ou nomes (separe por vírgula; vazio = todo mundo)
+              <div className="row">
+                <input value={testUsers} placeholder="ex.: nataliafiorini, Natalia Fiorini" onChange={(e) => setTestUsers(e.target.value)} />
+                <button className="btn small-btn" disabled={testUsers === savedTestUsers} onClick={saveTestUsers}>Salvar</button>
+              </div>
+            </label>
+          )}
+        </div>
       </div>
 
       <div className="stack">
