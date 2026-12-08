@@ -27,6 +27,9 @@ const json = (d: unknown, s = 200) =>
 
 const KB_FULL_LIMIT = 24000;   // se a base inteira couber, vai inteira no prompt
 const HANDOFF = "[HANDOFF]";
+/** Mensagem enviada por uma pessoa da equipe (não pelo bot nem por Resposta pronta) e que não falhou. */
+const isHuman = (m: { direction: string; sent_by?: string | null; status?: string | null }) =>
+  m.direction === "out" && m.sent_by !== "bot" && !(m.sent_by ?? "").startsWith("flow:") && m.status !== "failed";
 
 type Turn = { role: "user" | "model"; text: string };
 
@@ -150,7 +153,7 @@ async function replyToContact(waId: string, phoneNumberId: string) {
   if (!contact?.bot_enabled) return { skipped: "bot desligado para o contato" };
 
   const { data: msgs } = await db.from("wa_messages")
-    .select("direction, source, body, sent_by, sent_at, type")
+    .select("direction, source, body, sent_by, sent_at, type, status")
     .eq("wa_id", waId).order("sent_at", { ascending: false }).limit(14);
   const recent = (msgs ?? []).reverse();
   const last = recent[recent.length - 1];
@@ -159,7 +162,7 @@ async function replyToContact(waId: string, phoneNumberId: string) {
   // Humano respondeu há pouco (pelo painel ou pelo app no celular): bot não interfere
   const pauseMin = Number(s.human_pause_minutes ?? 0);
   const pauseSince = Date.now() - pauseMin * 60_000;
-  const humanRecent = pauseMin > 0 && recent.some((m) => m.direction === "out" && m.sent_by !== "bot" &&
+  const humanRecent = pauseMin > 0 && recent.some((m) => isHuman(m) &&
     new Date(m.sent_at).getTime() > pauseSince);
   if (humanRecent) return { skipped: "atendimento humano em andamento" };
 
@@ -235,7 +238,7 @@ async function replySocialDm(threadId: string, mid?: string) {
   if (mid && last.id !== mid) return { skipped: "chegou mensagem mais nova" };
 
   const pauseMin = Number(s.human_pause_minutes ?? 0);
-  const humanRecent = pauseMin > 0 && recent.some((m) => m.direction === "out" && m.sent_by !== "bot" &&
+  const humanRecent = pauseMin > 0 && recent.some((m) => isHuman(m) &&
     new Date(m.sent_at).getTime() > Date.now() - pauseMin * 60_000);
   if (humanRecent) return { skipped: "atendimento humano em andamento" };
 
