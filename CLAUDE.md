@@ -123,10 +123,16 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
   informado cria/liga o contato (`social_threads.wa_id`). No WhatsApp vai direto para as colunas do contato (`phone` → alt_phone,
   `instagram` → company, custom → `custom`). Seguidor: `GET {igsid}?fields=is_user_follow_business`; null (sem o recurso do
   App Review) não bloqueia.
+  Mais campos do passo: `cond {type tag|no_tag|field|no_field|field_eq|contact|no_contact, tag, field, value}` + `cond_else`
+  skip|stop (avaliada em etiquetas/campos da conversa e do contato ligado); `cards [{title, subtitle, image_url, url, button}]`
+  (Direct: modelo genérico; WhatsApp: interactive cta_url por cartão; falha → links em texto); `webhook` (https; POST JSON
+  {event, flow, step, channel, contact{whatsapp,name,username,email,document,city,instagram,tags,fields}}, timeout 8 s).
+  Passo pode ser só ação (etiqueta/etapa/webhook, sem texto). Fluxo de comentário: 1º passo só texto, condição ignorada.
 - Boas-vindas (aba em Respostas prontas): IG/Messenger = ice breakers em `{nó}/messenger_profile` (Instagram unificado:
   nó = ig_user_id + `platform=instagram`; ações `social` get_ice_breakers/set_ice_breakers); o toque chega como postback e vira
   mensagem com o texto da pergunta. WhatsApp = `wa-admin` get_automation/set_automation (`conversational_automation`: até 4
   prompts + `enable_welcome_message`); o webhook recebe `request_welcome` → bot-reply `trigger: welcome` → fluxo com match `welcome`.
+  Menu fixo (IG/Messenger): `social` get_menu/set_menu (`persistent_menu`; Messenger pede `get_started`, criado se a Meta exigir).
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.

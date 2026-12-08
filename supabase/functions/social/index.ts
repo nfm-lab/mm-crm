@@ -2,6 +2,7 @@
 //  Administrador: connect {user_token}          → Páginas do Facebook (Messenger + comentários) pelo login do Facebook
 //                 connect_instagram {code}       → Instagram pela "API com login unificado" (Login do Facebook para Empresas)
 //                 set_active {page_id, active} · disconnect {page_id} · backfill_profiles
+//                 get/set_ice_breakers {page_id, questions} · get/set_menu {page_id, items:[{title, url?}]}
 //  Equipe:        sync_comments {page_id} · send_dm {thread_id, text} · reply_comment {comment_id, text}
 //                 private_reply {comment_id, text} · hide_comment {comment_id, hide} · mark_read {thread_id}
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -231,6 +232,42 @@ Deno.serve(async (req) => {
             ...(ig ? { platform: "instagram" } : {}),
             ice_breakers: [{ locale: "default", call_to_actions: qs.map((q) => ({ question: q, payload: q.slice(0, 1000) })) }],
           } });
+        }
+        return json({ ok: true });
+      }
+      case "get_menu": {
+        const acc = await ownAccount(input.page_id);
+        if (!acc) return json({ error: "Conta não encontrada ou desativada." }, 404);
+        const ig = acc.login === "unified";
+        const r = await graph(`${profileNode(acc)}/messenger_profile?fields=persistent_menu${ig ? "&platform=instagram" : ""}`, acc.access_token);
+        const menu = r.data?.[0]?.persistent_menu ?? [];
+        const ctas = (menu.find((m: any) => m.locale === "default") ?? menu[0])?.call_to_actions ?? [];
+        return json({ ok: true, items: ctas.map((c: any) => ({ title: c.title, url: c.type === "web_url" ? c.url : null })) });
+      }
+      case "set_menu": {
+        // Menu fixo do Direct/Messenger: item com link abre o site; sem link, o toque vira mensagem com o título
+        if (!admin) return json({ error: "Só o administrador altera o menu." }, 403);
+        const acc = await ownAccount(input.page_id);
+        if (!acc) return json({ error: "Conta não encontrada ou desativada." }, 404);
+        const ig = acc.login === "unified";
+        const items = ((input.items ?? []) as { title?: string; url?: string | null }[])
+          .map((i) => ({ title: String(i.title ?? "").trim(), url: String(i.url ?? "").trim() })).filter((i) => i.title).slice(0, 20);
+        if (items.some((i) => i.title.length > 30)) return json({ error: "Cada item do menu pode ter até 30 caracteres." }, 400);
+        if (items.some((i) => i.url && !/^https:\/\//i.test(i.url))) return json({ error: "Links do menu precisam começar com https://" }, 400);
+        const node = `${profileNode(acc)}/messenger_profile`;
+        const plat = ig ? { platform: "instagram" } : {};
+        if (!items.length) {
+          await graph(node, acc.access_token, { method: "DELETE", body: { fields: ["persistent_menu"], ...plat } });
+          return json({ ok: true });
+        }
+        const body = { ...plat, persistent_menu: [{ locale: "default", composer_input_disabled: false,
+          call_to_actions: items.map((i) => i.url ? { type: "web_url", title: i.title, url: i.url } : { type: "postback", title: i.title, payload: i.title }) }] };
+        try { await graph(node, acc.access_token, { method: "POST", body }); }
+        catch (e) {
+          // Messenger exige o botão "Começar" antes do menu
+          if (ig || !/get.?started/i.test((e as Error).message)) throw e;
+          await graph(node, acc.access_token, { method: "POST", body: { get_started: { payload: "Começar" } } });
+          await graph(node, acc.access_token, { method: "POST", body });
         }
         return json({ ok: true });
       }

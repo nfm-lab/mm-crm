@@ -9,7 +9,32 @@ type Step = {
   tags_add?: string[]; tags_remove?: string[]; stage_id?: number | null;
   collect?: Collect | null; collect_key?: string | null; collect_retry?: string | null;
   followers_only?: boolean; gate_text?: string | null;
+  cond?: Cond | null; cond_else?: "skip" | "stop"; cards?: Card[]; webhook?: string | null;
 };
+type CondType = "tag" | "no_tag" | "field" | "no_field" | "field_eq" | "contact" | "no_contact";
+type Cond = { type: CondType; tag?: string; field?: string; value?: string };
+type Card = { title: string; subtitle?: string | null; image_url?: string | null; url: string; button?: string | null };
+const COND: Record<CondType, string> = {
+  tag: "tem a etiqueta", no_tag: "não tem a etiqueta", field: "já tem o dado", no_field: "ainda não tem o dado",
+  field_eq: "o dado é igual a", contact: "já é contato do CRM", no_contact: "ainda não é contato do CRM",
+};
+const FIELD_OPTS: Record<string, string> = {
+  customer_name: "Nome", email: "E-mail", phone: "WhatsApp", document: "CNPJ/CPF", city: "Cidade", instagram: "@ do Instagram",
+};
+const isHttps = (u?: string | null) => /^https:\/\/[^\s]+$/i.test((u ?? "").trim());
+const condLabel = (c: Cond) => `${COND[c.type]}${c.tag ? ` “${c.tag}”` : ""}${c.field ? ` ${FIELD_OPTS[c.field] ?? c.field}` : ""}${c.type === "field_eq" ? ` “${c.value ?? ""}”` : ""}`;
+/** Envia um arquivo para o Storage (bucket flow-media, pasta da empresa) e devolve o link público. */
+async function uploadMedia(file: File): Promise<Media> {
+  if (file.size > 16 * 1024 * 1024) throw new Error("Arquivo maior que 16 MB.");
+  const type: Media["type"] = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video"
+    : file.type.startsWith("audio/") ? "audio" : "document";
+  const me = await getMe();
+  const safe = file.name.normalize("NFD").replace(/[^\w.-]+/g, "_").slice(-80);
+  const path = `${me?.company_id}/${crypto.randomUUID()}-${safe}`;
+  const { error } = await sb.storage.from("flow-media").upload(path, file, { contentType: file.type || undefined });
+  if (error) throw new Error(error.message);
+  return { url: sb.storage.from("flow-media").getPublicUrl(path).data.publicUrl, type, name: file.name };
+}
 const COLLECT: Record<Collect, string> = {
   customer_name: "Nome", email: "E-mail", phone: "WhatsApp / telefone", document: "CNPJ ou CPF", city: "Cidade",
   instagram: "@ do Instagram da loja", custom: "Outra resposta (texto livre)",
@@ -111,7 +136,7 @@ export default function Fluxos() {
               {c.label} <span className="count">{flows.filter((f) => f.channel === c.id).length}</span>
             </button>
           ))}
-          <button className={view === "welcome" ? "active" : ""} onClick={() => setView("welcome")}>👋 Boas-vindas</button>
+          <button className={view === "welcome" ? "active" : ""} onClick={() => setView("welcome")}>👋 Boas-vindas e menu</button>
         </div>
       </div>
       {view === "welcome" && <Welcome accounts={accounts} numbers={numbers} flows={flows}
@@ -177,6 +202,10 @@ export default function Fluxos() {
               <li><b>Etiquetas e funil</b>: cada mensagem pode pôr/tirar etiquetas e mudar a etapa do funil.</li>
               <li><b>Só para seguidores</b> (Instagram): quem não segue recebe um pedido para seguir com o botão “Já segui”.
                 A Meta só informa quem segue depois do App Review (recurso de perfil); até lá a mensagem vai para todos.</li>
+              <li><b>Condição</b>: a mensagem só vai se a pessoa tiver (ou não) uma etiqueta, um dado, ou já for contato do CRM; se não, pula ou encerra o fluxo.</li>
+              <li><b>Cartões com link</b>: carrossel com imagem, título e botão de link no Direct/Messenger; no WhatsApp cada cartão vai como mensagem com botão.</li>
+              <li><b>Planilha / webhook</b> (administrador): manda os dados da pessoa para uma planilha do Google, Zapier ou Make.</li>
+              <li><b>Menu fixo</b> do Direct/Messenger: na aba 👋 Boas-vindas e menu.</li>
               <li>Conversa com o bot pausado (🤖 pausado no topo da conversa) não recebe respostas prontas no Direct nem no WhatsApp.</li>
               <li>Até o App Review, no Instagram só funcionam contas adicionadas como Testador do Instagram no app da Meta.</li>
             </ul>
@@ -233,8 +262,9 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
   const [tags, setTags] = useState<Tag[]>([]);
   const [stages, setStages] = useState<Stage[]>([]);
   const [open, setOpen] = useState<number | null>(null);
+  const [admin, setAdmin] = useState(false);
   const ch = f.channel as Channel;
-  useEffect(() => { listTags().then(setTags); listStages().then(setStages); }, []);
+  useEffect(() => { listTags().then(setTags); listStages().then(setStages); getMe().then((m) => setAdmin(m?.role === "admin" || !!m?.is_owner)); }, []);
   const steps = f.steps ?? [];
 
   useEffect(() => {
@@ -278,6 +308,16 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
       if (s.collect_retry?.trim()) out.collect_retry = s.collect_retry.trim();
     }
     if (s.followers_only && ch !== "whatsapp") { out.followers_only = true; if (s.gate_text?.trim()) out.gate_text = s.gate_text.trim(); }
+    if (s.cond?.type) {
+      const c = s.cond;
+      out.cond = { type: c.type, ...(c.type.endsWith("tag") ? { tag: c.tag ?? "" } : {}),
+        ...(c.type.includes("field") ? { field: (c.field ?? "").trim() } : {}), ...(c.type === "field_eq" ? { value: c.value ?? "" } : {}) };
+      out.cond_else = s.cond_else === "stop" ? "stop" : "skip";
+    }
+    const cards = (s.cards ?? []).map((c) => ({ title: c.title.trim(), subtitle: c.subtitle?.trim() || null, image_url: c.image_url || null,
+      url: c.url.trim(), button: c.button?.trim() || null })).filter((c) => c.title || c.url);
+    if (cards.length) out.cards = cards;
+    if (s.webhook?.trim()) out.webhook = s.webhook.trim();
     return out;
   }), [steps, btnText, ch]);
 
@@ -286,15 +326,26 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     setErr(null);
     const keywords = splitList(kw);
     const public_replies = pubs.split("\n").map((x) => x.trim()).filter(Boolean);
-    const st = finalSteps.filter((s) => s.text.trim() || s.media?.url);
+    const st = finalSteps.filter((s) => s.text.trim() || s.media?.url || s.cards?.length || s.tags_add?.length || s.tags_remove?.length || s.stage_id || s.webhook);
     if (!f.name?.trim()) return setErr("Dê um nome ao fluxo.");
     const m: Match = MATCHES[ch].some((x) => x.id === f.match) ? f.match as Match : "contains";
     if (!keywords.length && KW_REQUIRED.has(m)) return setErr(m === "ref" ? "Informe pelo menos um código do link." : "Informe pelo menos uma palavra-chave.");
     if (m === "ref" && keywords.some((k) => !/^[a-z0-9_-]+$/i.test(k))) return setErr("Códigos do link: só letras, números, - e _ (sem espaço nem acento).");
     if (!st.length && !(ch === "comment" && public_replies.length)) return setErr("Escreva pelo menos uma mensagem.");
     if (ch === "comment" && st[0]?.media?.url) return setErr("Em fluxo de comentário a 1ª mensagem (resposta privada) só pode ser texto. Coloque a mídia na 2ª mensagem.");
+    if (ch === "comment" && st[0]?.cards?.length) return setErr("Em fluxo de comentário a 1ª mensagem (resposta privada) só pode ser texto. Coloque os cartões na 2ª mensagem.");
+    if (ch === "comment" && st.length && !st[0].text.trim()) return setErr("Em fluxo de comentário a 1ª mensagem precisa ter texto (é a resposta privada).");
     for (const s of st) {
       if (s.collect && !s.text.trim()) return setErr("A mensagem que pede um dado precisa ter o texto da pergunta.");
+      if (s.cond && (s.cond.type.endsWith("tag") ? !s.cond.tag : s.cond.type.includes("field") ? !s.cond.field : false))
+        return setErr("Complete a condição: escolha a etiqueta ou o dado.");
+      for (const c of s.cards ?? []) {
+        if (!c.title) return setErr("Todo cartão precisa de título.");
+        if (!isHttps(c.url)) return setErr(`O cartão “${c.title}” precisa de um link começando com https://`);
+        if ((c.button ?? "").length > 20) return setErr(`O botão do cartão “${c.title}” passa de 20 caracteres.`);
+      }
+      if ((s.cards?.length ?? 0) > 10) return setErr("Até 10 cartões por mensagem.");
+      if (s.webhook && !isHttps(s.webhook)) return setErr("O endereço do webhook precisa começar com https://");
       if (s.buttons!.length > BTN_MAX[ch]) return setErr(`No ${ch === "whatsapp" ? "WhatsApp" : "Direct"} cabem até ${BTN_MAX[ch]} botões por mensagem.`);
       const long = s.buttons!.find((b) => b.length > 20);
       if (long) return setErr(`O botão "${long}" passa de 20 caracteres (limite da Meta).`);
@@ -403,7 +454,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
                   onChange={(e) => setStep(i, { text: e.target.value })} />
                 <input value={btnText[i] ?? ""} placeholder={`Botões (opcional, separe por vírgula; até ${BTN_MAX[ch]}, 20 letras cada)`}
                   onChange={(e) => { const b = [...btnText]; b[i] = e.target.value; setBtnText(b); }} />
-                <StepExtras step={s} index={i} channel={ch} tags={tags} stages={stages} open={open === i}
+                <StepExtras step={s} index={i} channel={ch} tags={tags} stages={stages} admin={admin} open={open === i}
                   toggle={() => setOpen(open === i ? null : i)} set={(p) => setStep(i, p)} />
               </div>
             ))}
@@ -422,20 +473,35 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
               <div key={i}>
                 {(s.delay ?? 0) > 0 && <div className="muted small center-text">⏱ {s.delay}s</div>}
                 {ch === "comment" && i === 1 && <div className="muted small center-text">… quando a pessoa responder …</div>}
+                {s.cond?.type && <div className="muted small center-text">🔀 só se {condLabel(s.cond)}{s.cond_else === "stop" ? " (se não, o fluxo para)" : " (se não, pula)"}</div>}
                 {s.followers_only && ch !== "whatsapp" && <div className="muted small center-text">🔒 só para seguidores (quem não segue recebe o pedido para seguir)</div>}
-                <div className="bubble in wide">
+                {(s.text || s.media?.url || s.buttons!.length > 0) && <div className="bubble in wide">
                   {s.media?.url && (s.media.type === "image"
                     ? <img src={s.media.url} alt="" style={{ maxWidth: "100%", borderRadius: 8, display: "block", marginBottom: 4 }} />
                     : <div className="small">{MEDIA_ICON[s.media.type]} {s.media.name || s.media.type}</div>)}
                   {(s.text || !s.media?.url) && <div className="text">{s.text || <span className="muted">(vazio)</span>}</div>}
                   {s.buttons!.map((b, j) => <div key={j} className="tpl-btn">{b}</div>)}
-                </div>
+                </div>}
+                {s.cards?.length ? (
+                  <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4 }}>
+                    {s.cards.map((c, j) => (
+                      <div key={j} className="bubble in" style={{ minWidth: 150, maxWidth: 170, padding: 0, overflow: "hidden" }}>
+                        {c.image_url && <img src={c.image_url} alt="" style={{ width: "100%", height: 90, objectFit: "cover", display: "block" }} />}
+                        <div style={{ padding: "6px 8px" }}>
+                          <b className="small">{c.title || "(título)"}</b>
+                          {c.subtitle && <div className="muted small">{c.subtitle}</div>}
+                        </div>
+                        <div className="tpl-btn">🔗 {c.button || "Ver"}</div>
+                      </div>
+                    ))}
+                  </div>) : null}
                 {(s.tags_add?.length || s.tags_remove?.length || s.stage_id) ? (
                   <div className="muted small center-text">
                     {s.tags_add?.length ? `🏷 +${s.tags_add.join(", +")} ` : ""}{s.tags_remove?.length ? `🏷 −${s.tags_remove.join(", −")} ` : ""}
                     {s.stage_id ? `📇 ${stages.find((x) => x.id === s.stage_id)?.name ?? "etapa"}` : ""}
                   </div>) : null}
                 {s.collect && <div className="muted small center-text">⏳ espera a resposta ({COLLECT[s.collect]}) e salva na ficha</div>}
+                {s.webhook && <div className="muted small center-text">📤 envia os dados para {(() => { try { return new URL(s.webhook!).hostname; } catch { return "o webhook"; } })()}</div>}
               </div>
             ))}
           </div>
@@ -451,8 +517,8 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
 }
 
 /** Mídia, etiquetas, etapa do funil, pedir dado e "só para seguidores" de uma mensagem do fluxo. */
-function StepExtras({ step: s, index: i, channel: ch, tags, stages, open, toggle, set }: {
-  step: Step; index: number; channel: Channel; tags: Tag[]; stages: Stage[]; open: boolean; toggle: () => void; set: (p: Partial<Step>) => void;
+function StepExtras({ step: s, index: i, channel: ch, tags, stages, admin, open, toggle, set }: {
+  step: Step; index: number; channel: Channel; tags: Tag[]; stages: Stage[]; admin: boolean; open: boolean; toggle: () => void; set: (p: Partial<Step>) => void;
 }) {
   const [uploading, setUploading] = useState(false);
   const [upErr, setUpErr] = useState<string | null>(null);
@@ -462,23 +528,20 @@ function StepExtras({ step: s, index: i, channel: ch, tags, stages, open, toggle
     s.stage_id && "📇 etapa",
     s.collect && `⏳ pede ${COLLECT[s.collect].toLowerCase()}`,
     s.followers_only && ch !== "whatsapp" && "🔒 seguidores",
+    s.cond?.type && "🔀 condição",
+    s.cards?.length && `🔗 ${s.cards.length} cartão${s.cards.length > 1 ? "ões" : ""}`,
+    s.webhook && "📤 webhook",
   ].filter(Boolean).join(" · ");
 
-  async function upload(file: File) {
-    setUpErr(null);
-    if (file.size > 16 * 1024 * 1024) return setUpErr("Arquivo maior que 16 MB.");
-    const type: Media["type"] = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video"
-      : file.type.startsWith("audio/") ? "audio" : "document";
-    setUploading(true);
-    const me = await getMe();
-    const safe = file.name.normalize("NFD").replace(/[^\w.-]+/g, "_").slice(-80);
-    const path = `${me?.company_id}/${crypto.randomUUID()}-${safe}`;
-    const { error } = await sb.storage.from("flow-media").upload(path, file, { contentType: file.type || undefined });
+  async function upload(file: File, done: (m: Media) => void) {
+    setUpErr(null); setUploading(true);
+    try { done(await uploadMedia(file)); } catch (e) { setUpErr((e as Error).message); }
     setUploading(false);
-    if (error) return setUpErr(error.message);
-    const url = sb.storage.from("flow-media").getPublicUrl(path).data.publicUrl;
-    set({ media: { url, type, name: file.name } });
   }
+  const cards = s.cards ?? [];
+  const setCard = (j: number, p: Partial<Card>) => set({ cards: cards.map((c, k) => (k === j ? { ...c, ...p } : c)) });
+  const cond = s.cond;
+  const setCond = (p: Partial<Cond> | null) => set({ cond: p === null ? null : { ...(cond ?? { type: "tag" }), ...p } as Cond });
   const toggleTag = (field: "tags_add" | "tags_remove", name: string) => {
     const cur = s[field] ?? [];
     set({ [field]: cur.includes(name) ? cur.filter((t) => t !== name) : [...cur, name] } as Partial<Step>);
@@ -497,7 +560,7 @@ function StepExtras({ step: s, index: i, channel: ch, tags, stages, open, toggle
             </div>
           ) : (
             <input type="file" accept="image/jpeg,image/png,video/mp4,audio/mpeg,audio/ogg,audio/aac,application/pdf" disabled={uploading}
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ""; }} />
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f, (m) => set({ media: m })); e.target.value = ""; }} />
           )}
           {uploading && <span className="muted small">Enviando…</span>}
           {upErr && <span className="error small">{upErr}</span>}
@@ -535,6 +598,76 @@ function StepExtras({ step: s, index: i, channel: ch, tags, stages, open, toggle
             <input value={s.collect_retry ?? ""} placeholder="Se a resposta não servir, pedir de novo com… (opcional)" onChange={(e) => set({ collect_retry: e.target.value })} />
           )}
           {s.collect === "phone" && ch !== "whatsapp" && <span className="muted small">Com o WhatsApp, a conversa vira contato no CRM (Contatos/funil) com o nome, @ e etiquetas.</span>}
+
+          <span className="mini-title">Condição</span>
+          <div className="row start" style={{ flexWrap: "wrap" }}>
+            <span className="small">Enviar esta mensagem</span>
+            <select value={cond?.type ?? ""} onChange={(e) => setCond(e.target.value ? { type: e.target.value as CondType } : null)}>
+              <option value="">sempre</option>
+              {Object.entries(COND).map(([k, v]) => <option key={k} value={k}>só se {v}</option>)}
+            </select>
+            {cond?.type.endsWith("tag") && (
+              <select value={cond.tag ?? ""} onChange={(e) => setCond({ tag: e.target.value })}>
+                <option value="">(etiqueta)</option>
+                {tags.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+              </select>
+            )}
+            {cond?.type.includes("field") && <>
+              <select value={cond.field && !(cond.field in FIELD_OPTS) ? "__outro" : cond.field ?? ""}
+                onChange={(e) => setCond({ field: e.target.value === "__outro" ? "resposta" : e.target.value })}>
+                <option value="">(dado)</option>
+                {Object.entries(FIELD_OPTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                <option value="__outro">outro campo…</option>
+              </select>
+              {cond.field && !(cond.field in FIELD_OPTS) && (
+                <input style={{ width: 130 }} value={cond.field} placeholder="nome do campo" onChange={(e) => setCond({ field: e.target.value })} />
+              )}
+            </>}
+            {cond?.type === "field_eq" && <input style={{ width: 130 }} value={cond.value ?? ""} placeholder="valor" onChange={(e) => setCond({ value: e.target.value })} />}
+          </div>
+          {cond?.type && (
+            <label className="row start small">Se não atender:
+              <select value={s.cond_else ?? "skip"} onChange={(e) => set({ cond_else: e.target.value as "skip" | "stop" })}>
+                <option value="skip">pular esta mensagem e seguir</option>
+                <option value="stop">encerrar o fluxo aqui</option>
+              </select>
+            </label>
+          )}
+          {cond?.type && <span className="muted small">Para “se/senão”: duas mensagens seguidas, uma com “tem a etiqueta X” e outra com “não tem a etiqueta X”.
+            {ch === "comment" && i === 0 ? " Na 1ª mensagem de um fluxo de comentário a condição não vale (vai sempre)." : ""}</span>}
+
+          <span className="mini-title">Cartões com link {ch === "whatsapp" ? "(cada um vai como mensagem com botão)" : "(carrossel)"}</span>
+          {cards.map((c, j) => (
+            <div key={j} className="stack tight" style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 6 }}>
+              <div className="row">
+                <input style={{ flex: 1 }} maxLength={80} value={c.title} placeholder="Título (ex.: Coleção de verão)" onChange={(e) => setCard(j, { title: e.target.value })} />
+                <button type="button" className="icon" title="Tirar cartão" onClick={() => set({ cards: cards.filter((_, k) => k !== j) })}>🗑</button>
+              </div>
+              <input maxLength={80} value={c.subtitle ?? ""} placeholder="Descrição curta (opcional)" onChange={(e) => setCard(j, { subtitle: e.target.value })} />
+              <div className="row">
+                <input style={{ flex: 2 }} value={c.url} placeholder="https://link-do-produto" onChange={(e) => setCard(j, { url: e.target.value })} />
+                <input style={{ flex: 1 }} maxLength={20} value={c.button ?? ""} placeholder="Texto do botão (Ver)" onChange={(e) => setCard(j, { button: e.target.value })} />
+              </div>
+              {c.image_url
+                ? <div className="row start"><img src={c.image_url} alt="" style={{ height: 40, borderRadius: 4 }} />
+                    <button type="button" className="btn small-btn danger" onClick={() => setCard(j, { image_url: null })}>Tirar imagem</button></div>
+                : <label className="small">Imagem (opcional)
+                    <input type="file" accept="image/jpeg,image/png" disabled={uploading}
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f, (m) => setCard(j, { image_url: m.url })); e.target.value = ""; }} />
+                  </label>}
+            </div>
+          ))}
+          {cards.length < 10 && <button type="button" className="btn small-btn" onClick={() => set({ cards: [...cards, { title: "", url: "" }] })}>+ Cartão</button>}
+          {cards.length > 0 && ch === "comment" && i === 0 && <span className="muted small">Na 1ª mensagem de um fluxo de comentário os cartões não vão (resposta privada é só texto).</span>}
+          {cards.length > 0 && <span className="muted small">Os cartões vão depois do texto desta mensagem.</span>}
+
+          {(admin || s.webhook) && <>
+            <span className="mini-title">Enviar dados para planilha / webhook</span>
+            <input value={s.webhook ?? ""} disabled={!admin} placeholder="https://script.google.com/macros/s/…/exec (ou Zapier, Make)"
+              onChange={(e) => set({ webhook: e.target.value })} />
+            <span className="muted small">Quando esta mensagem é enviada, o CRM manda nome, WhatsApp, e-mail, @, etiquetas e dados coletados.
+              Para salvar o que foi pedido num passo anterior, ponha o webhook na mensagem seguinte. <WebhookHelp /></span>
+          </>}
 
           {ch !== "whatsapp" && <>
             <label className="row start small"><input type="checkbox" checked={!!s.followers_only} onChange={(e) => set({ followers_only: e.target.checked })} />
@@ -632,8 +765,75 @@ function WelcomeCard({ item, flows, newFlow }: {
           </label>
         )}
         {msg && <div className={`alert ${msg.kind} small`}>{msg.text}</div>}
-        <div className="row end"><button className="btn primary small-btn" disabled={state === "saving"} onClick={save}>{state === "saving" ? "Salvando…" : "Salvar"}</button></div>
+        <div className="row end"><button className="btn primary small-btn" disabled={state === "saving"} onClick={save}>{state === "saving" ? "Salvando…" : "Salvar perguntas"}</button></div>
+        {item.kind === "social" && <MenuCard pageId={item.id} />}
       </>}
+    </div>
+  );
+}
+
+/** Como ligar o webhook numa planilha do Google (Apps Script). */
+function WebhookHelp() {
+  const [show, setShow] = useState(false);
+  const code = `function doPost(e) {
+  var d = JSON.parse(e.postData.contents), c = d.contact || {};
+  SpreadsheetApp.getActiveSpreadsheet().getSheets()[0].appendRow([
+    d.at, d.flow, d.channel, c.name, c.whatsapp, c.email, c.instagram,
+    c.document, c.city, (c.tags || []).join(", "), JSON.stringify(c.fields || {})
+  ]);
+  return ContentService.createTextOutput("ok");
+}`;
+  return <>
+    <button type="button" className="link" onClick={() => setShow(!show)}>{show ? "Fechar ajuda" : "Como ligar numa planilha do Google?"}</button>
+    {show && (
+      <span className="stack tight top-gap" style={{ display: "flex" }}>
+        <span>1. Na planilha: Extensões → Apps Script. Apague o que houver e cole:</span>
+        <pre style={{ whiteSpace: "pre-wrap", fontSize: 11, background: "var(--soft, #f4f4f5)", padding: 6, borderRadius: 6 }}>{code}</pre>
+        <button type="button" className="btn small-btn" onClick={() => navigator.clipboard.writeText(code)}>Copiar código</button>
+        <span>2. Implantar → Nova implantação → tipo “App da Web”; Executar como: você; Quem pode acessar: Qualquer pessoa.</span>
+        <span>3. Copie a URL que termina em /exec e cole acima. Cada envio vira uma linha na 1ª aba.</span>
+      </span>
+    )}
+  </>;
+}
+
+/** Menu fixo do Direct do Instagram / Messenger. */
+function MenuCard({ pageId }: { pageId: string }) {
+  type Item = { title: string; url: string };
+  const [items, setItems] = useState<Item[]>([]);
+  const [state, setState] = useState<"loading" | "ready" | "saving">("loading");
+  const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  useEffect(() => {
+    callFn("social", { action: "get_menu", page_id: pageId })
+      .then((r) => setItems((r.items ?? []).map((i: { title: string; url: string | null }) => ({ title: i.title ?? "", url: i.url ?? "" }))))
+      .catch((e) => setMsg({ kind: "err", text: `Não deu para ler o menu: ${(e as Error).message}` }))
+      .finally(() => setState("ready"));
+  }, [pageId]);
+  async function save() {
+    const list = items.map((i) => ({ title: i.title.trim(), url: i.url.trim() || null })).filter((i) => i.title);
+    if (list.some((i) => i.url && !isHttps(i.url))) return setMsg({ kind: "err", text: "Links precisam começar com https://" });
+    setState("saving"); setMsg(null);
+    try { await callFn("social", { action: "set_menu", page_id: pageId, items: list }); setMsg({ kind: "ok", text: "Menu salvo na Meta ✓" }); }
+    catch (e) { setMsg({ kind: "err", text: (e as Error).message }); }
+    setState("ready");
+  }
+  if (state === "loading") return null;
+  return (
+    <div className="stack tight top-gap" style={{ borderTop: "1px dashed var(--line)", paddingTop: 8 }}>
+      <span className="mini-title">Menu fixo do Direct (☰ ao lado do campo de mensagem)</span>
+      {items.map((it, j) => (
+        <div key={j} className="row">
+          <input style={{ flex: 1 }} maxLength={30} value={it.title} placeholder="Item (ex.: Ver catálogo)"
+            onChange={(e) => setItems(items.map((x, k) => (k === j ? { ...x, title: e.target.value } : x)))} />
+          <input style={{ flex: 1 }} value={it.url} placeholder="Link (opcional)"
+            onChange={(e) => setItems(items.map((x, k) => (k === j ? { ...x, url: e.target.value } : x)))} />
+          <button type="button" className="icon" title="Tirar" onClick={() => setItems(items.filter((_, k) => k !== j))}>🗑</button>
+        </div>
+      ))}
+      {items.length < 20 && <button type="button" className="btn small-btn" onClick={() => setItems([...items, { title: "", url: "" }])}>+ Item</button>}
+      <span className="muted small">Com link, abre o site. Sem link, o toque chega como mensagem com o nome do item (crie um fluxo com essa palavra-chave).</span>
+      {msg && <div className={`alert ${msg.kind} small`}>{msg.text}</div>}
+      <div className="row end"><button className="btn primary small-btn" disabled={state === "saving"} onClick={save}>{state === "saving" ? "Salvando…" : "Salvar menu"}</button></div>
     </div>
   );
 }

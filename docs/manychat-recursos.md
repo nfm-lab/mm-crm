@@ -16,7 +16,7 @@ Levantamento de 08/12/2026. Legenda: ✅ já temos · 🟢 dá para fazer · �
 | Comentário em live | 🟡 | Campo `live_comments`; só durante a live |
 | Mensagem padrão (nenhuma palavra casou) | ✅ | "Resposta padrão", 1x a cada 12 h por conversa |
 | Boas-vindas / Ice breakers (perguntas prontas na 1ª conversa) | ✅ | Aba "👋 Boas-vindas" em Respostas prontas: até 4 perguntas no Instagram/Messenger (`messenger_profile`) e no WhatsApp (`conversational_automation`, com fluxo "Boas-vindas" na 1ª conversa) |
-| Menu fixo do Direct | 🟢 | `persistent_menu` (Messenger e Instagram) |
+| Menu fixo do Direct | ✅ | Aba "👋 Boas-vindas e menu": até 20 itens; com link abre o site, sem link o toque vira mensagem (casa com fluxo) |
 | **Novo seguidor** | 🔴 | A API do Instagram não avisa quando alguém segue. Nenhuma ferramenta oficial tem esse gatilho |
 | **Curtida em post** | 🔴 | Não existe webhook de curtida |
 | Visualização de story | 🔴 | Não existe webhook |
@@ -28,14 +28,14 @@ Levantamento de 08/12/2026. Legenda: ✅ já temos · 🟢 dá para fazer · �
 | Várias mensagens com espera | ✅ | Até 30 s entre mensagens |
 | Botões de resposta rápida | ✅ | WhatsApp até 3, Direct até 13 |
 | Imagem, vídeo, PDF na mensagem | ✅ | Upload para o bucket `flow-media`; WhatsApp envia como mídia/documento (com botões, vira cabeçalho); no Direct, o que a Meta recusar (ex.: PDF no Instagram) vai como link. 1º passo de fluxo de comentário não leva mídia (resposta privada é só texto) |
-| Cartões com botão de link (carrossel) | 🟢 | Template genérico no Instagram/Messenger |
+| Cartões com botão de link (carrossel) | ✅ | Carrossel (modelo genérico) no Direct/Messenger; no WhatsApp cada cartão vai como mensagem com botão de link |
 | **Só para seguidores** ("siga para receber o PDF") | 🟡 | Feito: passo com "Só para seguidores" pede para seguir e mostra o botão "Já segui". Usa `is_user_follow_business`, que depende do *Business Asset User Profile Access* (App Review); sem ele, manda para todos |
-| Condições (tem etiqueta, já é cliente, é seguidor) | 🟢 | Ramificação simples por etiqueta/campo |
+| Condições (tem etiqueta, já é cliente, é seguidor) | ✅ | Por passo: tem/não tem etiqueta, tem/não tem dado, dado igual a, é/não é contato; se não, pula ou encerra. Seguidor: "Só para seguidores" |
 | Coletar dados (pedir e-mail, WhatsApp, CNPJ) e salvar na ficha | ✅ | "Pedir dado" no passo: nome, e-mail, WhatsApp, CNPJ/CPF, cidade, @ ou campo livre; valida, pergunta de novo 1 vez; WhatsApp informado no Direct cria/liga o contato no CRM |
 | Pôr/tirar etiqueta, mudar etapa do funil | ✅ | "Mais opções" do passo (no Direct, etapa só vale depois que a conversa vira contato) |
 | Avisar a equipe / passar para humano | ✅ | Handoff + etiqueta "humano" |
 | Teste A/B (mensagem aleatória) | 🟢 | Já fazemos isso na resposta pública do comentário |
-| Enviar para webhook / planilha (Zapier, Google Sheets) | 🟢 | Ação "enviar dados" |
+| Enviar para webhook / planilha (Zapier, Google Sheets) | ✅ | Por passo (administrador): POST JSON com nome, WhatsApp, e-mail, @, etiquetas e dados; ajuda com o Apps Script da planilha |
 
 ## Crescimento e transmissão
 
@@ -54,4 +54,5 @@ Levantamento de 08/12/2026. Legenda: ✅ já temos · 🟢 dá para fazer · �
 3. ~~Etiqueta/etapa/coletar dado como ações do fluxo~~ — feito.
 4. ~~Imagem/PDF nas mensagens~~ — feito.
 5. ~~"Só para seguidores"~~ — feito; passa a filtrar de verdade depois do App Review.
-6. Próximos candidatos: menu fixo do Direct, condições (ramificar por etiqueta/campo), cartões com link, enviar dados para planilha/webhook.
+6. ~~Menu fixo, condições, cartões com link, planilha/webhook~~ — feito.
+7. Próximos candidatos: relatório por fluxo (cliques em botões), QR code dos links, sequências no WhatsApp com modelos.

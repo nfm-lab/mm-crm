@@ -2,7 +2,8 @@
 // Chamado pelo bot-reply antes da IA. Ordem: fluxo esperando resposta (pedir dado, só seguidores, resto de comentário)
 // → gatilho especial (ref, story, boas-vindas) → palavra-chave → IA → resposta padrão.
 // Cada passo pode ter: texto, mídia (imagem/vídeo/áudio/PDF), botões, etiquetas (pôr/tirar), etapa do funil,
-// "pedir dado" (espera a resposta, valida e salva na ficha) e "só para seguidores" (Instagram).
+// "pedir dado" (espera a resposta, valida e salva na ficha), "só para seguidores" (Instagram), condição (etiqueta/campo/contato:
+// se não atender, pula o passo ou encerra o fluxo), cartões com link e envio dos dados para um webhook (planilha, Zapier, Make).
 import { db, graph, recordOutbound, tokenFor } from "./wa.ts";
 import { ensureThread, linkedPageToken, messagesNode, SocialAccount } from "./social.ts";
 
@@ -13,7 +14,11 @@ export type Step = {
   tags_add?: string[]; tags_remove?: string[]; stage_id?: number | null;
   collect?: Collect | null; collect_key?: string | null; collect_retry?: string | null;
   followers_only?: boolean; gate_text?: string | null;
+  cond?: Cond | null; cond_else?: "skip" | "stop";
+  cards?: Card[]; webhook?: string | null;
 };
+export type Cond = { type: "tag" | "no_tag" | "field" | "no_field" | "field_eq" | "contact" | "no_contact"; tag?: string; field?: string; value?: string };
+export type Card = { title: string; subtitle?: string | null; image_url?: string | null; url: string; button?: string | null };
 export type Flow = {
   id: string; name: string; channel: "whatsapp" | "dm" | "comment"; status: "off" | "test" | "on";
   account_id: string | null; keywords: string[]; media_id: string | null; company_id: string;
@@ -110,7 +115,8 @@ export async function defaultRecentlySent(f: Flow, where: { thread_id?: string; 
 }
 
 const sleep = (s: number) => new Promise((r) => setTimeout(r, Math.min(Math.max(s, 0), MAX_DELAY) * 1000));
-const cleanSteps = (f: Flow) => (f.steps ?? []).filter((s) => s?.text?.trim() || s?.media?.url);
+const cleanSteps = (f: Flow) => (f.steps ?? []).filter((s) => s && (s.text?.trim() || s.media?.url || s.cards?.length ||
+  s.tags_add?.length || s.tags_remove?.length || s.stage_id || s.webhook));
 const label = (f: Flow) => `flow:${f.name}`.slice(0, 120);
 const MEDIA_LABEL: Record<Media["type"], string> = { image: "imagem", video: "vídeo", audio: "áudio", document: "arquivo" };
 const mediaNote = (m: Media) => `[${MEDIA_LABEL[m.type]}${m.name ? `: ${m.name}` : ""}]`;
@@ -302,6 +308,128 @@ async function sendDm(t: Extract<Target, { kind: "dm" }>, step: Step, f: Flow, t
   await save(await send(message), text || "👇");
 }
 
+/* ---------- Cartões com link ---------- */
+
+const cleanCards = (s: Step) => (s.cards ?? []).filter((c) => c?.title?.trim() && /^https:\/\//i.test(c.url ?? "")).slice(0, 10);
+const cardsNote = (cards: Card[]) => cards.map((c) => `🔗 ${c.title}: ${c.url}`).join("\n");
+
+/** WhatsApp: cada cartão vira uma mensagem com botão de link (cta_url), com a imagem no cabeçalho. */
+async function sendCardsWa(t: Extract<Target, { kind: "wa" }>, cards: Card[], f: Flow) {
+  const token = await tokenFor(t.phoneNumberId);
+  for (const c of cards) {
+    const body = [c.title.trim(), c.subtitle?.trim()].filter(Boolean).join("\n").slice(0, 1024);
+    const payload = { messaging_product: "whatsapp", to: t.waId, type: "interactive", interactive: {
+      type: "cta_url", ...(c.image_url ? { header: { type: "image", image: { link: c.image_url } } } : {}),
+      body: { text: body }, action: { name: "cta_url", parameters: { display_text: (c.button?.trim() || "Ver").slice(0, 20), url: c.url } },
+    } };
+    try {
+      const out = await graph(`${t.phoneNumberId}/messages`, token, { method: "POST", body: payload });
+      await recordOutbound({ id: out.messages?.[0]?.id, wa_id: t.waId, type: "interactive", body: `🔗 ${body} (${c.url})`, payload,
+        business_phone_number_id: t.phoneNumberId, sent_by: label(f) });
+    } catch (e) {
+      console.warn("fluxo: cartão falhou no WhatsApp, mandando link", f.name, (e as Error).message);
+      const text = `${body}\n${c.url}`;
+      const p2 = { messaging_product: "whatsapp", to: t.waId, type: "text", text: { body: text, preview_url: true } };
+      const out = await graph(`${t.phoneNumberId}/messages`, token, { method: "POST", body: p2 });
+      await recordOutbound({ id: out.messages?.[0]?.id, wa_id: t.waId, type: "text", body: text, payload: p2, business_phone_number_id: t.phoneNumberId, sent_by: label(f) });
+    }
+  }
+}
+
+/** Direct/Messenger: carrossel (modelo genérico, até 10 cartões); se a Meta recusar, manda os links em texto. */
+async function sendCardsDm(t: Extract<Target, { kind: "dm" }>, cards: Card[], f: Flow) {
+  const { acc, thread } = t;
+  const node = `${messagesNode(acc, thread.channel)}/messages`;
+  const post = (message: Record<string, unknown>) =>
+    graph(node, acc.access_token, { method: "POST", body: { recipient: { id: thread.user_id }, messaging_type: "RESPONSE", message } });
+  let r: any, body: string;
+  try {
+    r = await post({ attachment: { type: "template", payload: { template_type: "generic", elements: cards.map((c) => ({
+      title: c.title.trim().slice(0, 80), ...(c.subtitle?.trim() ? { subtitle: c.subtitle.trim().slice(0, 80) } : {}),
+      ...(c.image_url ? { image_url: c.image_url } : {}), default_action: { type: "web_url", url: c.url },
+      buttons: [{ type: "web_url", url: c.url, title: (c.button?.trim() || "Ver").slice(0, 20) }],
+    })) } } });
+    body = `[cartões] ${cards.map((c) => c.title).join(" · ")}`;
+  } catch (e) {
+    console.warn("fluxo: cartões falharam no Direct, mandando links", f.name, (e as Error).message);
+    body = cardsNote(cards);
+    r = await post({ text: body.slice(0, 1000) });
+  }
+  const now = new Date().toISOString();
+  if (r?.message_id) await db.from("social_messages").upsert({ id: r.message_id, thread_id: thread.id, direction: "out",
+    body, sent_by: label(f), sent_at: now, payload: r }, { onConflict: "id" });
+  await db.from("social_threads").update({ last_message_at: now, unread: 0 }).eq("id", thread.id);
+}
+
+/* ---------- Condição e dados do contato ---------- */
+
+/** Etiquetas e campos conhecidos de quem está no fluxo (contato do WhatsApp ou conversa do Direct + contato ligado). */
+async function profileOf(t: Target) {
+  const waId = t.kind === "wa" ? t.waId : t.thread.wa_id;
+  const { data: c }: { data: Record<string, any> | null } = waId
+    ? await db.from("wa_contacts").select("wa_id, name, customer_name, email, alt_phone, document, city, company, tags, custom, stage_id")
+      .eq("company_id", t.company).eq("wa_id", waId).maybeSingle()
+    : { data: null };
+  const fields: Record<string, string> = {};
+  if (t.kind === "dm") for (const [k, v] of Object.entries(t.thread.fields ?? {})) if (v != null && v !== "") fields[k] = String(v);
+  if (c) {
+    for (const [k, col] of Object.entries(CONTACT_COL)) if (c[col]) fields[k] ??= String(c[col]);
+    for (const [k, v] of Object.entries((c.custom ?? {}) as Record<string, unknown>)) if (v != null && v !== "") fields[k] ??= String(v);
+  }
+  const tags = [...new Set([...(t.kind === "dm" ? t.thread.tags ?? [] : []), ...(c?.tags ?? [])])];
+  return { contact: c, fields, tags, isContact: !!c };
+}
+
+async function condOk(t: Target, cond?: Cond | null) {
+  if (!cond?.type) return true;
+  const p = await profileOf(t);
+  const hasTag = (x?: string) => !!x && p.tags.some((tg) => norm(tg) === norm(x));
+  const val = cond.field ? p.fields[cond.field] : undefined;
+  switch (cond.type) {
+    case "tag": return hasTag(cond.tag);
+    case "no_tag": return !hasTag(cond.tag);
+    case "field": return !!val;
+    case "no_field": return !val;
+    case "field_eq": return !!val && norm(val) === norm(cond.value);
+    case "contact": return p.isContact;
+    case "no_contact": return !p.isContact;
+  }
+  return true;
+}
+
+/* ---------- Enviar dados para webhook (planilha, Zapier, Make) ---------- */
+
+function safeUrl(u?: string | null) {
+  try {
+    const url = new URL(String(u ?? "").trim());
+    const h = url.hostname.toLowerCase();
+    if (url.protocol !== "https:" || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") ||
+      /^[\d.]+$/.test(h) || h.includes(":")) return null;
+    return url.toString();
+  } catch { return null; }
+}
+
+async function postWebhook(t: Target, f: Flow, step: number, url: string) {
+  const p = await profileOf(t);
+  const payload = {
+    event: "flow_step", flow: f.name, flow_id: f.id, step: step + 1, at: new Date().toISOString(),
+    channel: t.kind === "wa" ? "whatsapp" : t.thread.channel,
+    contact: {
+      whatsapp: t.kind === "wa" ? t.waId : t.thread.wa_id ?? p.fields.phone ?? null,
+      name: p.fields.customer_name ?? p.contact?.name ?? (t.kind === "dm" ? t.thread.name ?? null : null),
+      username: t.kind === "dm" ? t.thread.username ?? null : null,
+      email: p.fields.email ?? null, document: p.fields.document ?? null, city: p.fields.city ?? null,
+      instagram: p.fields.instagram ?? (t.kind === "dm" && t.thread.channel === "instagram" && t.thread.username ? `@${t.thread.username}` : null),
+      tags: p.tags, fields: p.fields,
+    },
+  };
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000), redirect: "follow" });
+    console.log("fluxo: webhook", f.name, new URL(url).hostname, r.status);
+  } catch (e) { console.warn("fluxo: webhook falhou", f.name, (e as Error).message); }
+}
+
 /* ---------- Só para seguidores (Instagram) ---------- */
 
 /** A pessoa segue a conta? null = não deu para saber (sem o recurso de perfil da Meta): não bloqueia. */
@@ -320,8 +448,13 @@ export async function isFollower(acc: SocialAccount, igsid: string): Promise<boo
 
 /* ---------- Execução ---------- */
 
-const send = (t: Target, s: Step, f: Flow, text?: string, buttons?: string[]) =>
-  t.kind === "wa" ? sendWa(t, s, f, text, buttons) : sendDm(t, s, f, text, buttons);
+/** Envia a mensagem do passo (mídia, texto e botões) e depois os cartões. Com texto substituto (pedido para seguir,
+ * pedir de novo) manda só o texto. */
+async function send(t: Target, s: Step, f: Flow, text?: string, buttons?: string[]) {
+  await (t.kind === "wa" ? sendWa(t, s, f, text, buttons) : sendDm(t, s, f, text, buttons));
+  const cards = text === undefined ? cleanCards(s) : [];
+  if (cards.length) await (t.kind === "wa" ? sendCardsWa(t, cards, f) : sendCardsDm(t, cards, f));
+}
 
 /** Envia os passos a partir de `from`. Para (e fica esperando) em "pedir dado" e em "só seguidores" de quem não segue. */
 async function runSteps(f: Flow, t: Target, from = 0, opts: { skipGate?: boolean } = {}) {
@@ -330,6 +463,11 @@ async function runSteps(f: Flow, t: Target, from = 0, opts: { skipGate?: boolean
   let sent = 0;
   for (let i = from; i < steps.length; i++) {
     const s = steps[i];
+    // condição: se não atender, pula este passo ou encerra o fluxo (o "Já segui" volta ao passo sem testar de novo)
+    if (s.cond?.type && !(opts.skipGate && i === from) && !(await condOk(t, s.cond))) {
+      if (s.cond_else === "stop") return { flow: f.name, sent, stopped: i + 1 };
+      continue;
+    }
     await sleep(s.delay ?? (i > 0 ? 2 : 0));
     if (s.followers_only && t.kind === "dm" && t.thread.channel === "instagram" && !(opts.skipGate && i === from)) {
       if ((await isFollower(t.acc, t.thread.user_id)) === false) {
@@ -341,6 +479,8 @@ async function runSteps(f: Flow, t: Target, from = 0, opts: { skipGate?: boolean
     await send(t, s, f);
     sent++;
     await applyActions(t, s);
+    const hook = safeUrl(s.webhook);
+    if (hook) await postWebhook(t, f, i, hook);
     if (s.collect) {
       await setPending(t, f.id, i, "collect");
       return { flow: f.name, sent, waiting: s.collect };
@@ -469,6 +609,8 @@ export async function runCommentFlow(f: Flow, acc: SocialAccount, c: any) {
       else {
         // (a resposta privada é só texto: mídia no 1º passo de um fluxo de comentário não vai — o painel avisa)
         await applyActions(t, first);
+        const hook = safeUrl(first.webhook);
+        if (hook) await postWebhook(t, f, 0, hook);
         if (first.collect) await setPending(t, f.id, 0, "collect");
         else if (steps.length > 1) await setPending(t, f.id, 1, "continue");
       }
