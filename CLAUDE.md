@@ -94,7 +94,7 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
   equipe. Facebook: resposta pública exige pages_manage_engagement (fora do app) → sempre privada. Também depende de `bot_settings.enabled`.
 - Respostas prontas (`auto_flows`): canal whatsapp|dm|comment, status off|test|on (test = só `bot_settings.social_test_users`,
   que aceita @, nome ou número), conta opcional (`account_id` = page_id ou phone_number_id), post opcional (`media_id`),
-  palavras-chave (contém a palavra inteira ou mensagem exata; sem acento/caixa/pontuação), passos `[{text, delay, buttons}]`
+  palavras-chave (contém a palavra inteira, mensagem exata ou — só comentários — `any` = qualquer comentário, que perde para palavra-chave; sem acento/caixa/pontuação), passos `[{text, delay, buttons}]` (delay 0–30 s; no 1º passo = espera antes de responder)
   (botões: WhatsApp até 3 interativos, Direct até 13 quick replies; o texto do botão volta como mensagem e casa com outro fluxo).
   Rodam no `bot-reply` ANTES da IA e mesmo com a IA desligada; o webhook aciona o bot-reply para toda mensagem/comentário com texto.
   Comentário → público (só Instagram) + 1ª mensagem como resposta privada; o resto fica em `social_threads.pending_flow_id/step`

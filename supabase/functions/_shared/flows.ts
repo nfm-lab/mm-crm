@@ -6,7 +6,7 @@ import { ensureThread, messagesNode, SocialAccount } from "./social.ts";
 export type Step = { text: string; delay?: number; buttons?: string[] };
 export type Flow = {
   id: string; name: string; channel: "whatsapp" | "dm" | "comment"; status: "off" | "test" | "on";
-  account_id: string | null; keywords: string[]; match: "contains" | "exact"; media_id: string | null;
+  account_id: string | null; keywords: string[]; match: "contains" | "exact" | "any"; media_id: string | null;
   public_replies: string[]; steps: Step[];
 };
 
@@ -19,6 +19,7 @@ export const norm = (s?: string | null) =>
 const digits = (s?: string | null) => (s ?? "").replace(/\D/g, "");
 
 export function matches(flow: Pick<Flow, "keywords" | "match">, text?: string | null) {
+  if (flow.match === "any") return !!(text ?? "").trim();   // qualquer comentário (inclusive só emoji)
   const t = norm(text);
   if (!t) return false;
   return (flow.keywords ?? []).some((k) => {
@@ -41,12 +42,13 @@ async function isTester(who: (string | null | undefined)[]) {
 
 export async function findFlow(channel: Flow["channel"], accountId: string, text: string | null | undefined,
   who: (string | null | undefined)[], mediaId?: string | null): Promise<Flow | null> {
-  if (!norm(text)) return null;
+  if (!(text ?? "").trim()) return null;
   const { data } = await db.from("auto_flows").select("*").eq("channel", channel).neq("status", "off");
   const flows = ((data ?? []) as Flow[])
     .filter((f) => (!f.account_id || f.account_id === accountId) && (!f.media_id || f.media_id === mediaId) && matches(f, text))
-    // mais específico primeiro: post e conta definidos ganham de "qualquer"
-    .sort((a, b) => Number(!!b.media_id) - Number(!!a.media_id) || Number(!!b.account_id) - Number(!!a.account_id));
+    // mais específico primeiro: palavra-chave ganha de "qualquer comentário"; post e conta definidos ganham de "qualquer"
+    .sort((a, b) => Number(a.match === "any") - Number(b.match === "any") ||
+      Number(!!b.media_id) - Number(!!a.media_id) || Number(!!b.account_id) - Number(!!a.account_id));
   for (const f of flows) {
     if (f.status === "on" || await isTester(who)) return f;
   }
@@ -75,7 +77,7 @@ async function sendWa(phoneNumberId: string, to: string, step: Step, f: Flow) {
 export async function runWhatsappFlow(f: Flow, phoneNumberId: string, waId: string) {
   const steps = cleanSteps(f);
   for (let i = 0; i < steps.length; i++) {
-    if (i > 0) await sleep(steps[i].delay ?? 2);
+    await sleep(steps[i].delay ?? (i > 0 ? 2 : 0));
     await sendWa(phoneNumberId, waId, steps[i], f);
   }
   await db.rpc("flow_ran", { p_id: f.id });
@@ -106,7 +108,7 @@ export async function runDmFlow(f: Flow, acc: SocialAccount, thread: any, from =
   const steps = cleanSteps(f);
   await db.from("social_threads").update({ pending_flow_id: null, pending_step: null, pending_at: null }).eq("id", thread.id);
   for (let i = from; i < steps.length; i++) {
-    if (i > from) await sleep(steps[i].delay ?? 2);
+    await sleep(steps[i].delay ?? (i > 0 ? 2 : 0));
     await sendDm(acc, thread, steps[i], f);
   }
   if (from === 0) await db.rpc("flow_ran", { p_id: f.id });
@@ -125,6 +127,8 @@ export async function continuePending(acc: SocialAccount, thread: any) {
 /* ---------- Comentários ---------- */
 
 export async function runCommentFlow(f: Flow, acc: SocialAccount, c: any) {
+  const steps0 = cleanSteps(f);
+  if (steps0[0]?.delay) await sleep(steps0[0].delay);   // "esperar antes de responder"
   const now = new Date().toISOString();
   const done: string[] = [];
   // resposta pública (só Instagram: no Facebook exige pages_manage_engagement)

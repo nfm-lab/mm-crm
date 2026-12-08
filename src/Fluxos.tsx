@@ -5,7 +5,7 @@ type Channel = "whatsapp" | "dm" | "comment";
 type Step = { text: string; delay?: number; buttons?: string[] };
 type Flow = {
   id: string; name: string; channel: Channel; status: "off" | "test" | "on"; account_id: string | null;
-  keywords: string[]; match: "contains" | "exact"; media_id: string | null; public_replies: string[];
+  keywords: string[]; match: "contains" | "exact" | "any"; media_id: string | null; public_replies: string[];
   steps: Step[]; runs: number; last_run_at: string | null; created_at: string;
 };
 type Account = { page_id: string; page_name: string | null; ig_username: string | null; login: "facebook" | "unified" };
@@ -101,8 +101,10 @@ export default function Fluxos() {
                 </select>
               </div>
               <div className="chips top-gap">
-                <span className="muted small">{f.match === "exact" ? "Mensagem exata:" : "Contém:"}</span>
-                {f.keywords.map((k) => <span key={k} className="chip green">{k}</span>)}
+                {f.match === "any" ? <span className="chip green">Qualquer comentário</span> : <>
+                  <span className="muted small">{f.match === "exact" ? "Mensagem exata:" : "Contém:"}</span>
+                  {f.keywords.map((k) => <span key={k} className="chip green">{k}</span>)}
+                </>}
               </div>
               <div className="row end top-gap">
                 <button className="btn small-btn" onClick={() => setEditing(f)}>Editar</button>
@@ -211,7 +213,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
   const delStep = (i: number) => { setF({ ...f, steps: steps.filter((_, j) => j !== i) }); setBtnText(btnText.filter((_, j) => j !== i)); };
 
   const finalSteps: Step[] = useMemo(() => steps.map((s, i) => ({
-    text: s.text, delay: i === 0 ? 0 : Math.min(Math.max(Number(s.delay) || 0, 0), 30), buttons: splitList(btnText[i] ?? ""),
+    text: s.text, delay: Math.min(Math.max(Number(s.delay) || 0, 0), 30), buttons: splitList(btnText[i] ?? ""),
   })), [steps, btnText]);
 
   async function save(e: FormEvent) {
@@ -221,7 +223,8 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     const public_replies = pubs.split("\n").map((x) => x.trim()).filter(Boolean);
     const st = finalSteps.filter((s) => s.text.trim());
     if (!f.name?.trim()) return setErr("Dê um nome ao fluxo.");
-    if (!keywords.length) return setErr("Informe pelo menos uma palavra-chave.");
+    const anyComment = ch === "comment" && f.match === "any";
+    if (!keywords.length && !anyComment) return setErr("Informe pelo menos uma palavra-chave.");
     if (!st.length && !(ch === "comment" && public_replies.length)) return setErr("Escreva pelo menos uma mensagem.");
     for (const s of st) {
       if (s.buttons!.length > BTN_MAX[ch]) return setErr(`No ${ch === "whatsapp" ? "WhatsApp" : "Direct"} cabem até ${BTN_MAX[ch]} botões por mensagem.`);
@@ -233,7 +236,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     const { data: { user } } = await sb.auth.getUser();
     const row = {
       name: f.name.trim(), channel: ch, status: f.status ?? "test", account_id: f.account_id || null, keywords,
-      match: f.match ?? "contains", media_id: ch === "comment" ? f.media_id || null : null,
+      match: ch === "comment" || f.match !== "any" ? f.match ?? "contains" : "contains", media_id: ch === "comment" ? f.media_id || null : null,
       public_replies: ch === "comment" ? public_replies : [], steps: st, updated_at: new Date().toISOString(),
     };
     setBusy(true);
@@ -245,7 +248,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     onSaved();
   }
 
-  const sampleKw = splitList(kw)[0] ?? "palavra-chave";
+  const sampleKw = f.match === "any" && ch === "comment" ? "qualquer comentário" : splitList(kw)[0] ?? "palavra-chave";
   return (
     <div className="modal-bg" onClick={onClose}>
       <form className="card modal flow-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
@@ -271,13 +274,20 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
                 </select>
               </label>
             </div>
-            <label>Palavras-chave (separe por vírgula)
-              <input value={kw} placeholder={ch === "comment" ? "ex.: banana" : "ex.: parceria, divulgação, divulgar, anunciar, permuta"} onChange={(e) => setKw(e.target.value)} />
-            </label>
+            <span className="mini-title">Quando responder</span>
             <div className="seg">
-              <button type="button" className={f.match !== "exact" ? "active" : ""} onClick={() => setF({ ...f, match: "contains" })}>Contém a palavra</button>
+              <button type="button" className={f.match === "contains" || !f.match ? "active" : ""} onClick={() => setF({ ...f, match: "contains" })}>Contém a palavra</button>
               <button type="button" className={f.match === "exact" ? "active" : ""} onClick={() => setF({ ...f, match: "exact" })}>Mensagem exata</button>
+              {ch === "comment" && <button type="button" className={f.match === "any" ? "active" : ""} onClick={() => setF({ ...f, match: "any" })}>Qualquer comentário</button>}
             </div>
+            {f.match === "any" && ch === "comment" ? (
+              <p className="muted small tight-top">Responde todo comentário novo (não as respostas a outros comentários). Se existir um fluxo com
+                palavra-chave que combine, ele tem prioridade sobre este.</p>
+            ) : (
+              <label>Palavras-chave (separe por vírgula)
+                <input value={kw} placeholder={ch === "comment" ? "ex.: banana" : "ex.: parceria, divulgação, divulgar, anunciar, permuta"} onChange={(e) => setKw(e.target.value)} />
+              </label>
+            )}
             {ch === "comment" && <>
               <label>Post
                 <select value={f.media_id ?? ""} onChange={(e) => setF({ ...f, media_id: e.target.value || null })}>
@@ -303,19 +313,17 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
                     <button type="button" className="icon" title="Remover" onClick={() => delStep(i)} disabled={steps.length === 1}>🗑</button>
                   </div>
                 </div>
-                {i > 0 && (
-                  <label className="row start small">Esperar
-                    <input type="number" min={0} max={30} className="num" value={s.delay ?? 2} onChange={(e) => setStep(i, { delay: Number(e.target.value) })} />
-                    segundos antes desta mensagem
-                  </label>
-                )}
+                <label className="row start small">Esperar
+                  <input type="number" min={0} max={30} className="num" value={s.delay ?? (i === 0 ? 0 : 2)} onChange={(e) => setStep(i, { delay: Number(e.target.value) })} />
+                  {i === 0 ? "segundos antes de responder (0 = na hora)" : "segundos depois da mensagem anterior"}
+                </label>
                 <textarea rows={5} value={s.text} placeholder="Texto da mensagem (emojis e quebras de linha são enviados como estão)"
                   onChange={(e) => setStep(i, { text: e.target.value })} />
                 <input value={btnText[i] ?? ""} placeholder={`Botões (opcional, separe por vírgula; até ${BTN_MAX[ch]}, 20 letras cada)`}
                   onChange={(e) => { const b = [...btnText]; b[i] = e.target.value; setBtnText(b); }} />
               </div>
             ))}
-            <button type="button" className="btn" onClick={addStep}>+ Mensagem</button>
+            <button type="button" className="btn add-step" onClick={addStep}>+ Adicionar mais uma mensagem (enviada depois da anterior)</button>
           </div>
 
           <div className="phone-preview flow-preview">
@@ -328,7 +336,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
             </> : <div className="bubble out wide"><div className="text">{sampleKw}</div></div>}
             {finalSteps.map((s, i) => (
               <div key={i}>
-                {i > 0 && (s.delay ?? 0) > 0 && <div className="muted small center-text">⏱ {s.delay}s</div>}
+                {(s.delay ?? 0) > 0 && <div className="muted small center-text">⏱ {s.delay}s</div>}
                 {ch === "comment" && i === 1 && <div className="muted small center-text">… quando a pessoa responder …</div>}
                 <div className="bubble in wide">
                   <div className="text">{s.text || <span className="muted">(vazio)</span>}</div>

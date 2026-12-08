@@ -326,3 +326,4 @@ img.avatar { object-fit: cover; padding: 0; }
 .sources li.editing { display: block; background: var(--bg); border-radius: 10px; padding: 10px; }
 .status-select { width: auto; flex: none; }
 .seg button.active .count { background: rgba(255,255,255,.25); color: #fff; }
+.btn.add-step { border-style: dashed; width: 100%; }
