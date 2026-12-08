@@ -49,7 +49,33 @@ async function knowledge(query: string): Promise<{ text: string; titles: string[
   };
 }
 
+// Gemini gratuito às vezes responde "high demand" (503) ou limite (429): tenta de novo e cai para outros modelos
+const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"];
+const TRANSIENT = [429, 500, 503, 504];
+
 async function gemini(model: string, system: string, turns: Turn[]): Promise<string> {
+  const models = [model, ...FALLBACK_MODELS.filter((m) => m !== model)];
+  let last: Error | null = null;
+  for (let i = 0; i < models.length; i++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const out = await geminiOnce(models[i], system, turns);
+        if (i > 0 || attempt > 0) console.log("gemini: respondeu com", models[i], "tentativa", attempt + 1);
+        return out;
+      } catch (e) {
+        last = e as Error;
+        const status = (e as Error & { status?: number }).status ?? 0;
+        console.warn("gemini falhou", models[i], status, last.message);
+        if (status === 404) break;                          // modelo não existe: próximo
+        if (!TRANSIENT.includes(status)) throw e;           // chave errada, pedido inválido etc.
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+  }
+  throw new Error(`Gemini indisponível no momento (todos os modelos ocupados). Tente de novo em alguns minutos. Último erro: ${last?.message}`);
+}
+
+async function geminiOnce(model: string, system: string, turns: Turn[]): Promise<string> {
   if (!GEMINI_KEY) throw new Error("GEMINI_API_KEY não configurada");
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -59,12 +85,12 @@ async function gemini(model: string, system: string, turns: Turn[]): Promise<str
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: turns.map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
-        generationConfig: { temperature: 0.4, maxOutputTokens: 800 },
+        generationConfig: { temperature: 0.4, maxOutputTokens: 2048 }, // modelos com "thinking" gastam parte desse limite
       }),
     },
   );
-  const out = await res.json();
-  if (!res.ok) throw new Error(`Gemini: ${out.error?.message ?? res.status}`);
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(`Gemini (${model}): ${out.error?.message ?? res.status}`), { status: res.status });
   return (out.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? "").join("").trim();
 }
 
