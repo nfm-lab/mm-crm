@@ -250,7 +250,7 @@ function ImportDialog({ onClose, stages }: { onClose: () => void; stages: Stage[
     }
     let ok = 0, fail = 0;
     for (let i = 0; i < records.length; i += 500) {
-      const { error } = await sb.from("wa_contacts").upsert(records.slice(i, i + 500), { onConflict: "wa_id" });
+      const { error } = await sb.from("wa_contacts").upsert(records.slice(i, i + 500), { onConflict: "company_id,wa_id" });
       if (error) fail += Math.min(500, records.length - i); else ok += Math.min(500, records.length - i);
     }
     setResult(`${ok} contatos importados/atualizados${invalid ? `, ${invalid} telefones inválidos ignorados` : ""}${fail ? `, ${fail} com erro` : ""}.${ignoredTags.size ? ` Etiquetas fora do catálogo ignoradas: ${[...ignoredTags].join(", ")}.` : ""}`);

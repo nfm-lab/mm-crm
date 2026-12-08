@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Session } from "@supabase/supabase-js";
-import { getMe, Me, resetMe, sb } from "./lib";
+import { Company, getMe, listCompanies, Me, resetMe, sb, switchCompany } from "./lib";
 import Login from "./Login";
 import Conversas from "./Conversas";
 import TreinarBot from "./TreinarBot";
@@ -14,10 +14,13 @@ import Agenda from "./Agenda";
 import Social from "./Social";
 import Equipe from "./Equipe";
 import Fluxos from "./Fluxos";
+import Bio from "./Bio";
+import BioPublic from "./BioPublic";
+import Empresas from "./Empresas";
 import "./style.css";
 
-type Page = "dashboard" | "conversas" | "social" | "crm" | "contatos" | "disparos" | "agenda" | "bot" | "fluxos" | "numeros" | "equipe";
-const PAGES: { id: Page; label: string; icon: string; adminOnly?: boolean }[] = [
+type Page = "dashboard" | "conversas" | "social" | "crm" | "contatos" | "disparos" | "agenda" | "bot" | "fluxos" | "bio" | "numeros" | "equipe" | "empresas";
+const PAGES: { id: Page; label: string; icon: string; adminOnly?: boolean; ownerOnly?: boolean }[] = [
   { id: "dashboard", label: "Dashboard", icon: "📊" },
   { id: "conversas", label: "Chat ao vivo", icon: "💬" },
   { id: "social", label: "Instagram e Facebook", icon: "📸" },
@@ -26,15 +29,18 @@ const PAGES: { id: Page; label: string; icon: string; adminOnly?: boolean }[] = 
   { id: "disparos", label: "Disparos", icon: "📣" },
   { id: "agenda", label: "Agenda", icon: "📅" },
   { id: "fluxos", label: "Respostas prontas", icon: "⚡" },
+  { id: "bio", label: "Link na bio", icon: "🔗" },
   { id: "bot", label: "Treinar bot", icon: "🤖" },
   { id: "numeros", label: "Números", icon: "📱" },
   { id: "equipe", label: "Equipe", icon: "🔑", adminOnly: true },
+  { id: "empresas", label: "Empresas", icon: "🏢", ownerOnly: true },
 ];
 
 function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [me, setMe] = useState<Me | null>(null);
+  const [companies, setCompanies] = useState<Company[]>([]);
   const [page, setPage] = useState<Page>(() => {
     const h = location.hash.replace("#", "") as Page;
     return PAGES.some((p) => p.id === h) ? h : "dashboard";
@@ -51,6 +57,7 @@ function App() {
     if (!session) { setAllowed(null); setMe(null); return; }
     sb.rpc("is_crm_user").then(({ data }) => setAllowed(!!data));
     getMe().then(setMe);
+    listCompanies().then(setCompanies);
   }, [session]);
 
   useEffect(() => { if (location.hash.replace("#", "") !== page) location.hash = page; }, [page]);
@@ -82,7 +89,12 @@ function App() {
     <div className="app">
       <nav className="sidebar">
         <div className="brand">💬 <span>MM CRM</span></div>
-        {PAGES.filter((p) => !p.adminOnly || me?.role === "admin").map((p) => (
+        {companies.length > 1 ? (
+          <select className="company-select" value={me?.company_id ?? ""} onChange={(e) => switchCompany(e.target.value)} title="Empresa">
+            {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        ) : me?.company_name && <div className="company-name muted small" title="Empresa">{me.company_name}</div>}
+        {PAGES.filter((p) => (!p.adminOnly || me?.role === "admin") && (!p.ownerOnly || me?.is_owner)).map((p) => (
           <button key={p.id} className={page === p.id ? "nav active" : "nav"} onClick={() => setPage(p.id)}>
             <span className="nav-icon">{p.icon}</span><span className="nav-label">{p.label}</span>
           </button>
@@ -103,9 +115,15 @@ function App() {
         {page === "bot" && <TreinarBot />}
         {page === "fluxos" && <Fluxos />}
         {page === "numeros" && <Numeros />}
+        {page === "bio" && <Bio />}
+        {page === "empresas" && <Empresas />}
       </main>
     </div>
   );
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+// Página pública do link na bio (?l=<endereço>): não pede login
+const bioSlug = new URLSearchParams(location.search).get("l");
+createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>{bioSlug ? <BioPublic slug={bioSlug} /> : <App />}</React.StrictMode>,
+);

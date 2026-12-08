@@ -158,7 +158,7 @@ export function timeLabel(iso: string | null) {
 }
 
 /* ---------- Equipe, papéis e etiquetas ---------- */
-export type Me = { email: string; name: string | null; role: "admin" | "agent" };
+export type Me = { email: string; name: string | null; role: "admin" | "agent"; is_owner: boolean; company_id: string; company_name: string | null };
 let mePromise: Promise<Me | null> | null = null;
 /** Usuário logado e papel (cacheado; chame resetMe() ao sair). */
 export function getMe(): Promise<Me | null> {
@@ -166,6 +166,20 @@ export function getMe(): Promise<Me | null> {
   return mePromise;
 }
 export const resetMe = () => { mePromise = null; };
+
+/* ---------- Empresas (multiempresas num só banco) ---------- */
+export type Company = { id: string; name: string; role: "admin" | "agent"; current: boolean; created_at: string };
+export async function listCompanies(): Promise<Company[]> {
+  const { data } = await sb.rpc("my_companies");
+  return (data ?? []) as Company[];
+}
+/** Troca a empresa selecionada e recarrega o painel (todas as telas passam a ver só os dados dela). */
+export async function switchCompany(id: string) {
+  const { error } = await sb.rpc("set_current_company", { p_company: id });
+  if (error) { alert(error.message); return; }
+  resetMe();
+  location.reload();
+}
 
 export type Tag = { name: string; color: string; description: string | null; created_by: string | null; created_at: string };
 export async function listTags(): Promise<Tag[]> {

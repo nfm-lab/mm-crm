@@ -328,3 +328,5 @@ img.avatar { object-fit: cover; padding: 0; }
 .seg button.active .count { background: rgba(255,255,255,.25); color: #fff; }
 .btn.add-step { border-style: dashed; width: 100%; }
 .composer textarea:disabled { background: #f3f3f3; color: #888; cursor: not-allowed; }
+.company-select { margin: 0 6px 10px; padding: 7px 8px; border-radius: 8px; background: #2c2a26; color: #fff; border: 1px solid #44403a; font: inherit; font-size: 13px; }
+.company-name { padding: 0 10px 10px; color: #c9c4bb; }

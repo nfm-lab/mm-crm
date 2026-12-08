@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Redirecionando…</title>
+<script>
+  // nfm-lab.github.io/mm-crm/<endereço> → página do link na bio (?l=<endereço>)
+  var base = "/mm-crm/";
+  var p = location.pathname;
+  var rest = p.indexOf(base) === 0 ? p.slice(base.length).replace(/\/+$/, "") : "";
+  location.replace(base + (rest && rest.indexOf("/") < 0 ? "?l=" + encodeURIComponent(rest.toLowerCase()) : ""));
+</script></head><body></body></html>
