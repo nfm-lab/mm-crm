@@ -111,7 +111,7 @@ Deno.serve(async (req) => {
   const ownWaba = async (id?: string) => !!id && !!(await db.from("wa_business_numbers").select("waba_id")
     .eq("waba_id", id).eq("company_id", company).limit(1).maybeSingle()).data;
   const denied = () => json({ error: "Número não pertence a esta empresa." }, 403);
-  if (["register_number", "refresh_number", "coexistence_sync", "set_active"].includes(input.action) && !(await ownNumber(input.phone_number_id))) return denied();
+  if (["register_number", "refresh_number", "coexistence_sync", "set_active", "get_automation", "set_automation"].includes(input.action) && !(await ownNumber(input.phone_number_id))) return denied();
   if (input.action === "create_template" && !(await ownWaba(input.template?.waba_id))) return denied();
 
   try {
@@ -173,6 +173,21 @@ Deno.serve(async (req) => {
       }
       case "sync_templates":
         return json(await syncTemplates(company));
+      case "get_automation": {
+        // Perguntas prontas (até 4) e mensagem de boas-vindas do número
+        const r = await graph(`${input.phone_number_id}?fields=conversational_automation`, await tokenFor(input.phone_number_id));
+        const a = r.conversational_automation ?? {};
+        return json({ ok: true, prompts: a.prompts ?? [], enable_welcome_message: !!a.enable_welcome_message });
+      }
+      case "set_automation": {
+        if (!ctx.admin) return json({ error: "Só o administrador altera as boas-vindas." }, 403);
+        const prompts = ((input.prompts ?? []) as string[]).map((p) => String(p).trim()).filter(Boolean).slice(0, 4);
+        if (prompts.some((p) => p.length > 80)) return json({ error: "Cada pergunta pode ter até 80 caracteres." }, 400);
+        await graph(`${input.phone_number_id}/conversational_automation`, await tokenFor(input.phone_number_id), {
+          method: "POST", body: { enable_welcome_message: !!input.enable_welcome_message, prompts },
+        });
+        return json({ ok: true });
+      }
       case "create_template": {
         const t = input.template ?? {};
         if (!t.waba_id || !t.name || !t.body) return json({ error: "waba_id, name e body são obrigatórios" }, 400);

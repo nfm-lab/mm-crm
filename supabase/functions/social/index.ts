@@ -165,6 +165,9 @@ async function finishSync(rows: Record<string, unknown>[]) {
   return { imported: n, seen: rows.length };
 }
 
+/** Nó do perfil de mensagens: no login unificado, a conta do Instagram; no login do Facebook, a Página. */
+const profileNode = (acc: SocialAccount) => acc.login === "unified" ? acc.ig_user_id! : acc.page_id;
+
 async function accountOfComment(commentId: string, company: string) {
   const { data: c } = await db.from("social_comments").select("*").eq("id", commentId).eq("company_id", company).single();
   if (!c) throw new Error("Comentário não encontrado.");
@@ -201,6 +204,35 @@ Deno.serve(async (req) => {
       case "backfill_profiles": {
         if (!admin) return json({ error: "Só o administrador pode fazer isso." }, 403);
         return json({ ok: true, ...(await backfillProfiles()) });
+      }
+      case "get_ice_breakers": {
+        const acc = await ownAccount(input.page_id);
+        if (!acc) return json({ error: "Conta não encontrada ou desativada." }, 404);
+        const ig = acc.login === "unified";
+        const r = await graph(`${profileNode(acc)}/messenger_profile?fields=ice_breakers${ig ? "&platform=instagram" : ""}`, acc.access_token);
+        const ib = r.data?.[0]?.ice_breakers ?? [];
+        // formato novo: [{call_to_actions:[{question,payload}], locale}]; antigo: [{question,payload}]
+        const list = ib[0]?.call_to_actions ?? ib;
+        return json({ ok: true, questions: list.map((q: any) => q.question).filter(Boolean) });
+      }
+      case "set_ice_breakers": {
+        if (!admin) return json({ error: "Só o administrador altera as perguntas prontas." }, 403);
+        const acc = await ownAccount(input.page_id);
+        if (!acc) return json({ error: "Conta não encontrada ou desativada." }, 404);
+        const ig = acc.login === "unified";
+        const qs = ((input.questions ?? []) as string[]).map((q) => String(q).trim()).filter(Boolean).slice(0, 4);
+        if (qs.some((q) => q.length > 80)) return json({ error: "Cada pergunta pode ter até 80 caracteres." }, 400);
+        const node = `${profileNode(acc)}/messenger_profile`;
+        if (!qs.length) {
+          await graph(node, acc.access_token, { method: "DELETE", body: { fields: ["ice_breakers"], ...(ig ? { platform: "instagram" } : {}) } });
+        } else {
+          // o toque na pergunta chega como postback com o texto da pergunta (casa com fluxos de palavra-chave)
+          await graph(node, acc.access_token, { method: "POST", body: {
+            ...(ig ? { platform: "instagram" } : {}),
+            ice_breakers: [{ locale: "default", call_to_actions: qs.map((q) => ({ question: q, payload: q.slice(0, 1000) })) }],
+          } });
+        }
+        return json({ ok: true });
       }
       case "set_active": {
         if (!admin) return json({ error: "Só o administrador altera contas." }, 403);

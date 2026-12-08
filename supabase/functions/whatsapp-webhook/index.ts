@@ -19,12 +19,12 @@ const OPT_OUT = /^(sair|parar|pare|stop|descadastrar|cancelar inscri[cç][aã]o|
 const OPT_IN = /^(voltar|quero receber|aceito receber|sim,? quero receber)\.?!?$/i;
 const botQueue: Promise<unknown>[] = [];
 
-function triggerBot(wa_id: string, phone_number_id?: string) {
+function triggerBot(wa_id: string, phone_number_id?: string, trigger = "message") {
   if (!phone_number_id) return;
   botQueue.push(fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/bot-reply`, {
     method: "POST",
     headers: { Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: "reply", wa_id, phone_number_id }),
+    body: JSON.stringify({ mode: "reply", wa_id, phone_number_id, trigger }),
   }).then((r) => r.text()).then((t) => console.log("bot", wa_id, t))
     .catch((e) => console.error("bot falhou", e)));
 }
@@ -43,6 +43,7 @@ function textOf(m: any): string | null {
     case "reaction": return m.reaction?.emoji ?? "[reaction]";
     case "location": return `[location] ${m.location?.latitude},${m.location?.longitude}`;
     case "template": return "[template]";
+    case "request_welcome": return "[abriu a conversa]";
     default: return m?.type ? `[${m.type}]` : null;
   }
 }
@@ -107,6 +108,7 @@ async function handleChange(field: string, value: any) {
         await supabase.from("wa_contacts").update({ source: `anuncio:${m.referral.source_id ?? m.referral.headline ?? "ctwa"}` }).eq("company_id", cid).eq("wa_id", wa_id).is("source", null);
       }
       if (BOT_TYPES.has(m.type)) triggerBot(wa_id, bpn);
+      else if (m.type === "request_welcome") triggerBot(wa_id, bpn, "welcome");   // 1ª conversa (boas-vindas ligada no número)
     }
     for (const s of value.statuses ?? []) {
       const { data } = await supabase.from("wa_messages")

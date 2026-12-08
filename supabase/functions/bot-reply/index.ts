@@ -9,7 +9,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { companyOfNumber, crmCtx, graph, recordOutbound, tokenFor } from "../_shared/wa.ts";
 import { accountBy, ensureThread, messagesNode } from "../_shared/social.ts";
-import { continuePending, defaultRecentlySent, findFlow, runCommentFlow, runDmFlow, runWhatsappFlow, Trigger } from "../_shared/flows.ts";
+import { continuePending, continueWhatsapp, defaultRecentlySent, findFlow, runCommentFlow, runDmFlow, runWhatsappFlow, Trigger } from "../_shared/flows.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -143,14 +143,22 @@ async function handoff(company: string, waId: string, phoneNumberId: string, mes
   await db.from("wa_contacts").update({ bot_enabled: false, tags }).eq("company_id", company).eq("wa_id", waId);
 }
 
-async function replyToContact(waId: string, phoneNumberId: string) {
+async function replyToContact(waId: string, phoneNumberId: string, trigger: Trigger = "message") {
   const company = await companyOfNumber(phoneNumberId);
   const { data: contact } = await db.from("wa_contacts").select("*").eq("company_id", company).eq("wa_id", waId).single();
   const who = [waId, contact?.customer_name, contact?.name];
-  // Respostas prontas (palavra-chave) antes da IA
+  // 1ª conversa (mensagem de boas-vindas ligada no número): só o fluxo "Boas-vindas"
+  if (trigger === "welcome") {
+    if (contact?.bot_enabled === false) return { skipped: "bot desligado para o contato" };
+    const flow = await findFlow(company, "whatsapp", phoneNumberId, null, who, null, "welcome");
+    return flow ? await runWhatsappFlow(flow, phoneNumberId, waId) : { skipped: "nenhum fluxo de boas-vindas" };
+  }
+  // Respostas prontas antes da IA: fluxo esperando resposta (pedir dado) → palavra-chave
   if (contact && contact.bot_enabled !== false) {
     const { data: lastIn } = await db.from("wa_messages").select("body").eq("company_id", company).eq("wa_id", waId).eq("direction", "in")
       .order("sent_at", { ascending: false }).limit(1);
+    const pending = await continueWhatsapp(company, phoneNumberId, contact, lastIn?.[0]?.body);
+    if (pending) return pending;
     const flow = await findFlow(company, "whatsapp", phoneNumberId, lastIn?.[0]?.body, who);
     if (flow) return await runWhatsappFlow(flow, phoneNumberId, waId);
   }
@@ -236,7 +244,7 @@ async function replySocialDm(threadId: string, mid?: string, trigger: Trigger = 
       if (flow) return await runDmFlow(flow, acc, t);
       if (trigger === "ref" && !mid) return { skipped: `nenhum fluxo para o ref ${ref}` };
     }
-    const pending = await continuePending(acc, t);
+    const pending = await continuePending(acc, t, body);
     if (pending) return pending;
     if (body) {
       const flow = await findFlow(company, "dm", acc.page_id, body, who);
@@ -349,7 +357,7 @@ Deno.serve(async (req) => {
   try {
     if (input.mode === "reply") {
       if (token !== SERVICE_KEY) return json({ error: "não autorizado" }, 401);
-      return json(await replyToContact(input.wa_id, input.phone_number_id));
+      return json(await replyToContact(input.wa_id, input.phone_number_id, input.trigger ?? "message"));
     }
     if (input.mode === "social_dm" || input.mode === "social_comment") {
       if (token !== SERVICE_KEY) return json({ error: "não autorizado" }, 401);

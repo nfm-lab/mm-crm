@@ -2,7 +2,9 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { callFn, getMe, loadFbSdk, Me, sb, timeLabel } from "./lib";
 
 type Account = { page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; picture_url: string | null; subscribed: boolean; active: boolean; connected_by: string | null; created_at: string; login: "facebook" | "unified"; token_expires_at: string | null; bot_dm: boolean; bot_comments: "off" | "public" | "private" };
-type Thread = { id: string; channel: "instagram" | "messenger"; page_id: string; user_id: string; name: string | null; username: string | null; profile_pic: string | null; last_message_at: string | null; last_inbound_at: string | null; unread: number; bot_enabled: boolean };
+type Thread = { id: string; channel: "instagram" | "messenger"; page_id: string; user_id: string; name: string | null; username: string | null; profile_pic: string | null; last_message_at: string | null; last_inbound_at: string | null; unread: number; bot_enabled: boolean;
+  tags?: string[] | null; fields?: Record<string, string> | null; wa_id?: string | null };
+const FIELD_LABEL: Record<string, string> = { customer_name: "Nome", email: "E-mail", phone: "WhatsApp", document: "CNPJ/CPF", city: "Cidade", instagram: "Instagram" };
 type Msg = { id: string; thread_id: string; direction: "in" | "out"; body: string | null; attachments: any; sent_by: string | null; sent_at: string };
 type Comment = { id: string; channel: "instagram" | "facebook"; page_id: string; media_id: string | null; media_caption: string | null; media_permalink: string | null; parent_id: string | null; from_name: string | null; body: string | null; direction: "in" | "out"; replied: boolean; private_replied: boolean; hidden: boolean; done: boolean; sent_by: string | null; created_at: string };
 type Tab = "direct" | "comentarios" | "contas";
@@ -153,6 +155,13 @@ function Direct({ accounts }: { accounts: Account[] }) {
               <div className="grow">
                 <b>{threadName(thread)}</b>
                 <div className="muted small">{CH_ICON[thread.channel]} {thread.channel === "instagram" ? `Instagram · @${acc?.ig_username ?? ""}` : `Messenger · ${acc?.page_name ?? ""}`}</div>
+                {(!!thread.tags?.length || !!Object.keys(thread.fields ?? {}).length || thread.wa_id) && (
+                  <div className="chips" style={{ marginTop: 4 }} title="Coletado pelas Respostas prontas">
+                    {(thread.tags ?? []).map((t) => <span key={t} className="chip">🏷 {t}</span>)}
+                    {Object.entries(thread.fields ?? {}).map(([k, v]) => <span key={k} className="chip green">{FIELD_LABEL[k] ?? k}: {String(v)}</span>)}
+                    {thread.wa_id && <span className="chip green">📇 contato no CRM</span>}
+                  </div>
+                )}
               </div>
               {acc?.bot_dm && (
                 <button className={`btn small-btn${thread.bot_enabled ? "" : " danger"}`}

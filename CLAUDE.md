@@ -88,7 +88,7 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
   Um número/Página/Instagram pertence a uma empresa só (conectar em outra dá erro).
 - Link na bio: `bio_pages` (slug único global) + `bio_links` (clicks); visitante usa só as RPCs `bio_public(slug)` (conta visita) e `bio_click(id)`.
 - Gatilhos das Respostas prontas (`auto_flows.match`): contains | exact | any (comentário) | story_reply | story_mention | ref (link
-  ig.me/m/<@>?ref=<código> ou m.me/<página>?ref=; códigos nas keywords) | default (nada combinou; 1x a cada 12 h por conversa).
+  ig.me/m/<@>?ref=<código> ou m.me/<página>?ref=; códigos nas keywords) | default (nada combinou; 1x a cada 12 h por conversa) | welcome (WhatsApp, 1ª conversa).
   Webhook detecta story_mention (anexo), reply_to.story e referral.ref. Novo seguidor/curtida/view de story: a Meta não avisa.
   Lista ManyChat × MM CRM em docs/manychat-recursos.md.
 
@@ -115,6 +115,18 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
   Rodam no `bot-reply` ANTES da IA e mesmo com a IA desligada; o webhook aciona o bot-reply para toda mensagem/comentário com texto.
   Comentário → público (só Instagram) + 1ª mensagem como resposta privada; o resto fica em `social_threads.pending_flow_id/step`
   e vai quando a pessoa responder (até 7 dias). Conversa com bot pausado não recebe fluxo (exceto comentários). sent_by = `flow:<nome>`.
+  Passo também aceita (08/12): `media {url,type image|video|audio|document,name}` (bucket público `flow-media`, pasta = company_id),
+  `tags_add/tags_remove`, `stage_id`, `collect` (customer_name|email|phone|document|city|instagram|custom + `collect_key`,
+  `collect_retry`) e `followers_only` + `gate_text` (botão "Já segui"). Espera fica em `pending_flow_id/step/at/kind`
+  (kind continue|collect|collect_retry|gate|gate_retry) em `social_threads` E em `wa_contacts`; pedir dado/seguir espera 24 h,
+  resposta inválida pergunta de novo 1 vez. Dado coletado no Direct fica em `social_threads.fields` (+ `tags`); WhatsApp
+  informado cria/liga o contato (`social_threads.wa_id`). No WhatsApp vai direto para as colunas do contato (`phone` → alt_phone,
+  `instagram` → company, custom → `custom`). Seguidor: `GET {igsid}?fields=is_user_follow_business`; null (sem o recurso do
+  App Review) não bloqueia.
+- Boas-vindas (aba em Respostas prontas): IG/Messenger = ice breakers em `{nó}/messenger_profile` (Instagram unificado:
+  nó = ig_user_id + `platform=instagram`; ações `social` get_ice_breakers/set_ice_breakers); o toque chega como postback e vira
+  mensagem com o texto da pergunta. WhatsApp = `wa-admin` get_automation/set_automation (`conversational_automation`: até 4
+  prompts + `enable_welcome_message`); o webhook recebe `request_welcome` → bot-reply `trigger: welcome` → fluxo com match `welcome`.
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.

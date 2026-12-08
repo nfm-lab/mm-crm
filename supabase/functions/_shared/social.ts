@@ -38,7 +38,7 @@ type Profile = { name?: string | null; username?: string | null; profile_pic?: s
 const clean = (p: Profile) => Object.fromEntries(Object.entries(p).filter(([, v]) => v)) as Profile;
 
 /** Token da Página do Facebook ligada a esta conta do Instagram (login unificado). */
-async function linkedPageToken(acc: SocialAccount): Promise<{ pageId: string; token: string } | null> {
+export async function linkedPageToken(acc: SocialAccount): Promise<{ pageId: string; token: string } | null> {
   if (acc.login !== "unified" || !acc.linked_page_id) return null;
   const { data } = await db.from("social_accounts").select("access_token").eq("page_id", acc.linked_page_id).maybeSingle();
   return data?.access_token ? { pageId: acc.linked_page_id, token: data.access_token } : null;
@@ -122,6 +122,19 @@ async function handleMessaging(acc: SocialAccount, channel: "instagram" | "messe
   const msg = ev.message;
   const ownId = channel === "instagram" ? acc.ig_user_id : acc.page_id;
   const ref = refOf(ev);
+  // toque numa pergunta pronta (ice breaker) ou no menu: vira mensagem com o texto do botão
+  if (!msg?.mid && ev.postback && ev.sender?.id && ev.sender.id !== ownId && (ev.postback.title || ev.postback.payload)) {
+    const tid = await ensureThread(acc, channel, ev.sender.id);
+    const at = iso(ev.timestamp);
+    const id = ev.postback.mid ?? `postback:${ev.sender.id}:${ev.timestamp ?? Date.now()}`;
+    const body = String(ev.postback.title || ev.postback.payload);
+    await db.from("social_messages").upsert({ id, thread_id: tid, direction: "in", body, sent_at: at, payload: ev },
+      { onConflict: "id", ignoreDuplicates: true });
+    const { data: t } = await db.from("social_threads").select("unread").eq("id", tid).single();
+    await db.from("social_threads").update({ last_message_at: at, last_inbound_at: at, unread: (t?.unread ?? 0) + 1 }).eq("id", tid);
+    triggerSocialBot({ mode: "social_dm", thread_id: tid, mid: id, trigger: ref ? "ref" : "message", ref });
+    return;
+  }
   if (!msg?.mid) {
     // pessoa abriu a conversa por um link ig.me/m.me com ?ref= (sem mensagem): aciona o fluxo do ref
     if (ref && ev.sender?.id && ev.sender.id !== ownId) {

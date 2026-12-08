@@ -1,8 +1,20 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
-import { BusinessNumber, listNumbers, sb } from "./lib";
+import { BusinessNumber, callFn, getMe, listNumbers, listStages, listTags, sb, Stage, Tag } from "./lib";
 
 type Channel = "whatsapp" | "dm" | "comment";
-type Step = { text: string; delay?: number; buttons?: string[] };
+type Media = { url: string; type: "image" | "video" | "audio" | "document"; name?: string | null };
+type Collect = "customer_name" | "email" | "phone" | "document" | "city" | "instagram" | "custom";
+type Step = {
+  text: string; delay?: number; buttons?: string[]; media?: Media | null;
+  tags_add?: string[]; tags_remove?: string[]; stage_id?: number | null;
+  collect?: Collect | null; collect_key?: string | null; collect_retry?: string | null;
+  followers_only?: boolean; gate_text?: string | null;
+};
+const COLLECT: Record<Collect, string> = {
+  customer_name: "Nome", email: "E-mail", phone: "WhatsApp / telefone", document: "CNPJ ou CPF", city: "Cidade",
+  instagram: "@ do Instagram da loja", custom: "Outra resposta (texto livre)",
+};
+const MEDIA_ICON: Record<Media["type"], string> = { image: "🖼", video: "🎬", audio: "🎧", document: "📄" };
 type Flow = {
   id: string; name: string; channel: Channel; status: "off" | "test" | "on"; account_id: string | null;
   keywords: string[]; match: Match; media_id: string | null; public_replies: string[];
@@ -18,21 +30,23 @@ const CHANNELS: { id: Channel; label: string; hint: string }[] = [
 ];
 const STATUS: Record<Flow["status"], string> = { off: "Desligado", test: "Teste (só a lista de teste)", on: "Ligado para todos" };
 const BTN_MAX: Record<Channel, number> = { whatsapp: 3, dm: 13, comment: 13 };
-type Match = "contains" | "exact" | "any" | "story_reply" | "story_mention" | "ref" | "default";
+type Match = "contains" | "exact" | "any" | "story_reply" | "story_mention" | "ref" | "default" | "welcome";
 /** Gatilhos de cada canal (o motor fica em supabase/functions/_shared/flows.ts). */
 const MATCHES: Record<Channel, { id: Match; label: string }[]> = {
-  whatsapp: [{ id: "contains", label: "Contém a palavra" }, { id: "exact", label: "Mensagem exata" }, { id: "default", label: "Resposta padrão" }],
+  whatsapp: [{ id: "contains", label: "Contém a palavra" }, { id: "exact", label: "Mensagem exata" }, { id: "default", label: "Resposta padrão" },
+    { id: "welcome", label: "Boas-vindas (1ª conversa)" }],
   dm: [{ id: "contains", label: "Contém a palavra" }, { id: "exact", label: "Mensagem exata" }, { id: "story_reply", label: "Respondeu ao story" },
     { id: "story_mention", label: "Mencionou no story" }, { id: "ref", label: "Link ig.me / m.me" }, { id: "default", label: "Resposta padrão" }],
   comment: [{ id: "contains", label: "Contém a palavra" }, { id: "exact", label: "Mensagem exata" }, { id: "any", label: "Qualquer comentário" }],
 };
 const KW_REQUIRED = new Set<Match>(["contains", "exact", "ref"]);
-const NO_KW = new Set<Match>(["any", "story_mention", "default"]);
+const NO_KW = new Set<Match>(["any", "story_mention", "default", "welcome"]);
 const MATCH_HELP: Partial<Record<Match, string>> = {
   any: "Responde todo comentário novo (não as respostas a outros comentários). Se existir um fluxo com palavra-chave que combine, ele tem prioridade sobre este.",
   story_reply: "Quando alguém responde a um story da conta. Com palavras-chave, só quando a resposta contém uma delas; sem palavras-chave, qualquer resposta a story.",
   story_mention: "Quando alguém marca a conta no story dela (ótimo para agradecer e mandar um cupom). Vale só para o Instagram.",
   ref: "Quando a pessoa abre o Direct/Messenger por um link com código (?ref=). Use em anúncios, QR codes, link na bio ou posts. Cada palavra-chave abaixo é um código.",
+  welcome: "Quando a pessoa abre a conversa com o número pela 1ª vez (antes de escrever). Precisa ligar “Mensagem de boas-vindas” na aba 👋 Boas-vindas.",
   default: "Quando nenhum outro fluxo combina (e a IA não respondeu). Vai no máximo 1 vez a cada 12 h por conversa — ex.: “Recebemos sua mensagem, já já respondemos!”.",
 };
 const matchLabel = (f: Pick<Flow, "match" | "channel">) => MATCHES[f.channel].find((m) => m.id === f.match)?.label ?? f.match;
@@ -46,6 +60,7 @@ const splitList = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolea
 
 export default function Fluxos() {
   const [channel, setChannel] = useState<Channel>("dm");
+  const [view, setView] = useState<"flows" | "welcome">("flows");
   const [flows, setFlows] = useState<Flow[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [numbers, setNumbers] = useState<BusinessNumber[]>([]);
@@ -85,23 +100,27 @@ export default function Fluxos() {
     <div className="page">
       <div className="row">
         <h1>Respostas prontas</h1>
-        <button className="btn primary" onClick={() => setEditing(blank(channel))}>+ Novo fluxo</button>
+        {view === "flows" && <button className="btn primary" onClick={() => setEditing(blank(channel))}>+ Novo fluxo</button>}
       </div>
       <p className="muted">Mensagens prontas enviadas <b>exatamente como você escreveu</b> quando o cliente usa uma palavra-chave. Não usam IA e
         funcionam mesmo com o bot desligado. Quando nenhuma resposta pronta combina, segue para o bot (se estiver ligado).</p>
       <div className="row start wrap top-gap">
         <div className="seg">
           {CHANNELS.map((c) => (
-            <button key={c.id} className={c.id === channel ? "active" : ""} onClick={() => setChannel(c.id)}>
+            <button key={c.id} className={view === "flows" && c.id === channel ? "active" : ""} onClick={() => { setChannel(c.id); setView("flows"); }}>
               {c.label} <span className="count">{flows.filter((f) => f.channel === c.id).length}</span>
             </button>
           ))}
+          <button className={view === "welcome" ? "active" : ""} onClick={() => setView("welcome")}>👋 Boas-vindas</button>
         </div>
       </div>
-      <p className="muted small">{current.hint}</p>
+      {view === "welcome" && <Welcome accounts={accounts} numbers={numbers} flows={flows}
+        newFlow={(ch, question) => setEditing({ ...blank(ch), name: question ? `Pergunta: ${question}` : "Boas-vindas",
+          match: question ? "exact" : "welcome", keywords: question ? [question] : [] })} />}
+      {view === "flows" && <p className="muted small">{current.hint}</p>}
       {err && <div className="alert err slim">{err}</div>}
 
-      <div className="grid2">
+      {view === "flows" && <div className="grid2">
         <div className="stack">
           {!list.length && <div className="card muted">Nenhum fluxo aqui ainda. Clique em <b>+ Novo fluxo</b>.</div>}
           {list.map((f) => (
@@ -152,13 +171,18 @@ export default function Fluxos() {
               <li><b>Link ig.me / m.me</b>: gere um link com código (ex.: ?ref=bio) e use no link na bio, anúncio ou QR code — quem abrir o Direct por ele recebe o fluxo.</li>
               <li><b>Resposta padrão</b>: quando nada combina, no máximo 1 vez a cada 12 h por conversa.</li>
               <li>Novo seguidor, curtidas e visualizações de story <b>não</b> são avisados pela Meta (nem para o ManyChat): não dá para disparar fluxo por eles.</li>
-              <li><b>PDF, catálogo, ingresso</b>: coloque o link na mensagem (Google Drive, site, Linktree).</li>
+              <li><b>Imagem, vídeo, áudio e PDF</b>: em “Mais opções” de cada mensagem (até 16 MB). No Instagram, PDF vai como link.</li>
+              <li><b>Pedir dado</b>: a mensagem pergunta (nome, e-mail, WhatsApp, CNPJ…), o fluxo espera a resposta, confere e salva na ficha.
+                No Direct, pedir o WhatsApp cria o contato no CRM com o que já foi coletado. Resposta inválida: pede de novo 1 vez.</li>
+              <li><b>Etiquetas e funil</b>: cada mensagem pode pôr/tirar etiquetas e mudar a etapa do funil.</li>
+              <li><b>Só para seguidores</b> (Instagram): quem não segue recebe um pedido para seguir com o botão “Já segui”.
+                A Meta só informa quem segue depois do App Review (recurso de perfil); até lá a mensagem vai para todos.</li>
               <li>Conversa com o bot pausado (🤖 pausado no topo da conversa) não recebe respostas prontas no Direct nem no WhatsApp.</li>
               <li>Até o App Review, no Instagram só funcionam contas adicionadas como Testador do Instagram no app da Meta.</li>
             </ul>
           </div>
         </div>
-      </div>
+      </div>}
 
       {editing && (
         <Editor flow={editing} accounts={accounts} numbers={numbers} onClose={() => setEditing(null)}
@@ -206,7 +230,11 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
   const [posts, setPosts] = useState<Post[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [stages, setStages] = useState<Stage[]>([]);
+  const [open, setOpen] = useState<number | null>(null);
   const ch = f.channel as Channel;
+  useEffect(() => { listTags().then(setTags); listStages().then(setStages); }, []);
   const steps = f.steps ?? [];
 
   useEffect(() => {
@@ -238,22 +266,35 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
   const addStep = () => { setF({ ...f, steps: [...steps, { text: "", delay: 2, buttons: [] }] }); setBtnText([...btnText, ""]); };
   const delStep = (i: number) => { setF({ ...f, steps: steps.filter((_, j) => j !== i) }); setBtnText(btnText.filter((_, j) => j !== i)); };
 
-  const finalSteps: Step[] = useMemo(() => steps.map((s, i) => ({
-    text: s.text, delay: Math.min(Math.max(Number(s.delay) || 0, 0), 30), buttons: splitList(btnText[i] ?? ""),
-  })), [steps, btnText]);
+  const finalSteps: Step[] = useMemo(() => steps.map((s, i) => {
+    const out: Step = { text: s.text, delay: Math.min(Math.max(Number(s.delay) || 0, 0), 30), buttons: splitList(btnText[i] ?? "") };
+    if (s.media?.url) out.media = s.media;
+    if (s.tags_add?.length) out.tags_add = s.tags_add;
+    if (s.tags_remove?.length) out.tags_remove = s.tags_remove;
+    if (s.stage_id) out.stage_id = s.stage_id;
+    if (s.collect) {
+      out.collect = s.collect;
+      if (s.collect === "custom") out.collect_key = (s.collect_key ?? "").trim() || "resposta";
+      if (s.collect_retry?.trim()) out.collect_retry = s.collect_retry.trim();
+    }
+    if (s.followers_only && ch !== "whatsapp") { out.followers_only = true; if (s.gate_text?.trim()) out.gate_text = s.gate_text.trim(); }
+    return out;
+  }), [steps, btnText, ch]);
 
   async function save(e: FormEvent) {
     e.preventDefault();
     setErr(null);
     const keywords = splitList(kw);
     const public_replies = pubs.split("\n").map((x) => x.trim()).filter(Boolean);
-    const st = finalSteps.filter((s) => s.text.trim());
+    const st = finalSteps.filter((s) => s.text.trim() || s.media?.url);
     if (!f.name?.trim()) return setErr("Dê um nome ao fluxo.");
     const m: Match = MATCHES[ch].some((x) => x.id === f.match) ? f.match as Match : "contains";
     if (!keywords.length && KW_REQUIRED.has(m)) return setErr(m === "ref" ? "Informe pelo menos um código do link." : "Informe pelo menos uma palavra-chave.");
     if (m === "ref" && keywords.some((k) => !/^[a-z0-9_-]+$/i.test(k))) return setErr("Códigos do link: só letras, números, - e _ (sem espaço nem acento).");
     if (!st.length && !(ch === "comment" && public_replies.length)) return setErr("Escreva pelo menos uma mensagem.");
+    if (ch === "comment" && st[0]?.media?.url) return setErr("Em fluxo de comentário a 1ª mensagem (resposta privada) só pode ser texto. Coloque a mídia na 2ª mensagem.");
     for (const s of st) {
+      if (s.collect && !s.text.trim()) return setErr("A mensagem que pede um dado precisa ter o texto da pergunta.");
       if (s.buttons!.length > BTN_MAX[ch]) return setErr(`No ${ch === "whatsapp" ? "WhatsApp" : "Direct"} cabem até ${BTN_MAX[ch]} botões por mensagem.`);
       const long = s.buttons!.find((b) => b.length > 20);
       if (long) return setErr(`O botão "${long}" passa de 20 caracteres (limite da Meta).`);
@@ -362,6 +403,8 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
                   onChange={(e) => setStep(i, { text: e.target.value })} />
                 <input value={btnText[i] ?? ""} placeholder={`Botões (opcional, separe por vírgula; até ${BTN_MAX[ch]}, 20 letras cada)`}
                   onChange={(e) => { const b = [...btnText]; b[i] = e.target.value; setBtnText(b); }} />
+                <StepExtras step={s} index={i} channel={ch} tags={tags} stages={stages} open={open === i}
+                  toggle={() => setOpen(open === i ? null : i)} set={(p) => setStep(i, p)} />
               </div>
             ))}
             <button type="button" className="btn add-step" onClick={addStep}>+ Adicionar mais uma mensagem (enviada depois da anterior)</button>
@@ -379,10 +422,20 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
               <div key={i}>
                 {(s.delay ?? 0) > 0 && <div className="muted small center-text">⏱ {s.delay}s</div>}
                 {ch === "comment" && i === 1 && <div className="muted small center-text">… quando a pessoa responder …</div>}
+                {s.followers_only && ch !== "whatsapp" && <div className="muted small center-text">🔒 só para seguidores (quem não segue recebe o pedido para seguir)</div>}
                 <div className="bubble in wide">
-                  <div className="text">{s.text || <span className="muted">(vazio)</span>}</div>
+                  {s.media?.url && (s.media.type === "image"
+                    ? <img src={s.media.url} alt="" style={{ maxWidth: "100%", borderRadius: 8, display: "block", marginBottom: 4 }} />
+                    : <div className="small">{MEDIA_ICON[s.media.type]} {s.media.name || s.media.type}</div>)}
+                  {(s.text || !s.media?.url) && <div className="text">{s.text || <span className="muted">(vazio)</span>}</div>}
                   {s.buttons!.map((b, j) => <div key={j} className="tpl-btn">{b}</div>)}
                 </div>
+                {(s.tags_add?.length || s.tags_remove?.length || s.stage_id) ? (
+                  <div className="muted small center-text">
+                    {s.tags_add?.length ? `🏷 +${s.tags_add.join(", +")} ` : ""}{s.tags_remove?.length ? `🏷 −${s.tags_remove.join(", −")} ` : ""}
+                    {s.stage_id ? `📇 ${stages.find((x) => x.id === s.stage_id)?.name ?? "etapa"}` : ""}
+                  </div>) : null}
+                {s.collect && <div className="muted small center-text">⏳ espera a resposta ({COLLECT[s.collect]}) e salva na ficha</div>}
               </div>
             ))}
           </div>
@@ -393,6 +446,194 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
           <button className="btn primary" disabled={busy}>{busy ? "Salvando…" : "Salvar"}</button>
         </div>
       </form>
+    </div>
+  );
+}
+
+/** Mídia, etiquetas, etapa do funil, pedir dado e "só para seguidores" de uma mensagem do fluxo. */
+function StepExtras({ step: s, index: i, channel: ch, tags, stages, open, toggle, set }: {
+  step: Step; index: number; channel: Channel; tags: Tag[]; stages: Stage[]; open: boolean; toggle: () => void; set: (p: Partial<Step>) => void;
+}) {
+  const [uploading, setUploading] = useState(false);
+  const [upErr, setUpErr] = useState<string | null>(null);
+  const summary = [
+    s.media?.url && `${MEDIA_ICON[s.media.type]} mídia`,
+    (s.tags_add?.length || s.tags_remove?.length) && "🏷 etiquetas",
+    s.stage_id && "📇 etapa",
+    s.collect && `⏳ pede ${COLLECT[s.collect].toLowerCase()}`,
+    s.followers_only && ch !== "whatsapp" && "🔒 seguidores",
+  ].filter(Boolean).join(" · ");
+
+  async function upload(file: File) {
+    setUpErr(null);
+    if (file.size > 16 * 1024 * 1024) return setUpErr("Arquivo maior que 16 MB.");
+    const type: Media["type"] = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video"
+      : file.type.startsWith("audio/") ? "audio" : "document";
+    setUploading(true);
+    const me = await getMe();
+    const safe = file.name.normalize("NFD").replace(/[^\w.-]+/g, "_").slice(-80);
+    const path = `${me?.company_id}/${crypto.randomUUID()}-${safe}`;
+    const { error } = await sb.storage.from("flow-media").upload(path, file, { contentType: file.type || undefined });
+    setUploading(false);
+    if (error) return setUpErr(error.message);
+    const url = sb.storage.from("flow-media").getPublicUrl(path).data.publicUrl;
+    set({ media: { url, type, name: file.name } });
+  }
+  const toggleTag = (field: "tags_add" | "tags_remove", name: string) => {
+    const cur = s[field] ?? [];
+    set({ [field]: cur.includes(name) ? cur.filter((t) => t !== name) : [...cur, name] } as Partial<Step>);
+  };
+
+  return (
+    <div>
+      <button type="button" className="btn small-btn" onClick={toggle}>{open ? "▾" : "▸"} Mais opções{summary ? `: ${summary}` : ""}</button>
+      {open && (
+        <div className="stack tight top-gap" style={{ borderTop: "1px dashed var(--line)", paddingTop: 8 }}>
+          <span className="mini-title">Imagem, vídeo, áudio ou PDF</span>
+          {s.media?.url ? (
+            <div className="row start">
+              <span className="small">{MEDIA_ICON[s.media.type]} <a href={s.media.url} target="_blank" rel="noreferrer">{s.media.name || "arquivo"}</a></span>
+              <button type="button" className="btn small-btn danger" onClick={() => set({ media: null })}>Tirar</button>
+            </div>
+          ) : (
+            <input type="file" accept="image/jpeg,image/png,video/mp4,audio/mpeg,audio/ogg,audio/aac,application/pdf" disabled={uploading}
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ""; }} />
+          )}
+          {uploading && <span className="muted small">Enviando…</span>}
+          {upErr && <span className="error small">{upErr}</span>}
+          {ch === "comment" && i === 0 && <span className="muted small">Na 1ª mensagem de um fluxo de comentário a mídia não vai (resposta privada é só texto).</span>}
+          {s.media?.type === "document" && ch !== "whatsapp" && <span className="muted small">No Instagram o PDF vai como link na mensagem.</span>}
+
+          <span className="mini-title">Etiquetas</span>
+          {tags.length ? <>
+            <div className="chips"><span className="muted small">Pôr:</span>
+              {tags.map((t) => <button type="button" key={t.name} className={`chip${s.tags_add?.includes(t.name) ? " green" : ""}`}
+                onClick={() => toggleTag("tags_add", t.name)}>{t.name}</button>)}</div>
+            <div className="chips"><span className="muted small">Tirar:</span>
+              {tags.map((t) => <button type="button" key={t.name} className={`chip${s.tags_remove?.includes(t.name) ? " red" : ""}`}
+                onClick={() => toggleTag("tags_remove", t.name)}>{t.name}</button>)}</div>
+          </> : <span className="muted small">Nenhuma etiqueta no catálogo (crie em Contatos → Etiquetas).</span>}
+
+          <label className="small">Mudar a etapa do funil para
+            <select value={s.stage_id ?? ""} onChange={(e) => set({ stage_id: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">(não mudar)</option>
+              {stages.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+            </select>
+            {ch !== "whatsapp" && <span className="muted small"> No Direct, vale quando a conversa já virou contato (depois de pedir o WhatsApp).</span>}
+          </label>
+
+          <label className="small">Pedir um dado (espera a resposta e salva na ficha)
+            <select value={s.collect ?? ""} onChange={(e) => set({ collect: (e.target.value || null) as Collect | null })}>
+              <option value="">(não pedir)</option>
+              {Object.entries(COLLECT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
+          {s.collect === "custom" && (
+            <input value={s.collect_key ?? ""} placeholder="Nome do campo (ex.: tamanho, interesse)" onChange={(e) => set({ collect_key: e.target.value })} />
+          )}
+          {s.collect && (
+            <input value={s.collect_retry ?? ""} placeholder="Se a resposta não servir, pedir de novo com… (opcional)" onChange={(e) => set({ collect_retry: e.target.value })} />
+          )}
+          {s.collect === "phone" && ch !== "whatsapp" && <span className="muted small">Com o WhatsApp, a conversa vira contato no CRM (Contatos/funil) com o nome, @ e etiquetas.</span>}
+
+          {ch !== "whatsapp" && <>
+            <label className="row start small"><input type="checkbox" checked={!!s.followers_only} onChange={(e) => set({ followers_only: e.target.checked })} />
+              Só para seguidores (Instagram)</label>
+            {s.followers_only && (
+              <textarea rows={2} value={s.gate_text ?? ""} placeholder="Mensagem para quem ainda não segue (vai com o botão “Já segui”)"
+                onChange={(e) => set({ gate_text: e.target.value })} />
+            )}
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Perguntas prontas (ice breakers) do Instagram/Messenger e do WhatsApp + mensagem de boas-vindas do WhatsApp. */
+function Welcome({ accounts, numbers, flows, newFlow }: {
+  accounts: Account[]; numbers: BusinessNumber[]; flows: Flow[]; newFlow: (ch: Channel, question?: string) => void;
+}) {
+  const items = [
+    ...numbers.map((n) => ({ key: `wa:${n.phone_number_id}`, kind: "wa" as const, id: n.phone_number_id,
+      label: `💬 ${n.label || n.verified_name || n.display_phone_number}` })),
+    ...accounts.map((a) => ({ key: `s:${a.page_id}`, kind: "social" as const, id: a.page_id,
+      label: a.login === "unified" ? `📸 @${a.ig_username}` : `📘 ${a.page_name} (Messenger)` })),
+  ];
+  return (
+    <div className="stack top-gap">
+      <p className="muted">
+        <b>Perguntas prontas</b> aparecem como botões quando a pessoa abre a conversa pela 1ª vez (até 4 por conta).
+        O toque chega como mensagem com o texto da pergunta: crie um fluxo com a pergunta como palavra-chave (botão “Criar fluxo”)
+        ou deixe a IA responder.
+      </p>
+      {!items.length && <div className="card muted">Nenhum número ou conta conectada nesta empresa.</div>}
+      <div className="grid2" style={{ marginTop: 0 }}>
+        {items.map((it) => <WelcomeCard key={it.key} item={it} flows={flows} newFlow={newFlow} />)}
+      </div>
+    </div>
+  );
+}
+
+function WelcomeCard({ item, flows, newFlow }: {
+  item: { kind: "wa" | "social"; id: string; label: string }; flows: Flow[]; newFlow: (ch: Channel, question?: string) => void;
+}) {
+  const [qs, setQs] = useState<string[]>(["", "", "", ""]);
+  const [welcome, setWelcome] = useState(false);
+  const [state, setState] = useState<"loading" | "ready" | "saving">("loading");
+  const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const ch: Channel = item.kind === "wa" ? "whatsapp" : "dm";
+  const fill = (list: string[]) => setQs([...list, "", "", "", ""].slice(0, 4));
+
+  useEffect(() => {
+    const req = item.kind === "wa"
+      ? callFn("wa-admin", { action: "get_automation", phone_number_id: item.id }).then((r) => { fill(r.prompts ?? []); setWelcome(!!r.enable_welcome_message); })
+      : callFn("social", { action: "get_ice_breakers", page_id: item.id }).then((r) => fill(r.questions ?? []));
+    req.catch((e) => setMsg({ kind: "err", text: `Não deu para ler da Meta: ${(e as Error).message}` })).finally(() => setState("ready"));
+  }, [item.id]);
+
+  async function save() {
+    setState("saving"); setMsg(null);
+    const list = qs.map((q) => q.trim()).filter(Boolean);
+    try {
+      if (item.kind === "wa") await callFn("wa-admin", { action: "set_automation", phone_number_id: item.id, prompts: list, enable_welcome_message: welcome });
+      else await callFn("social", { action: "set_ice_breakers", page_id: item.id, questions: list });
+      setMsg({ kind: "ok", text: "Salvo na Meta ✓ (pode levar alguns minutos para aparecer no app)" });
+    } catch (e) { setMsg({ kind: "err", text: (e as Error).message }); }
+    setState("ready");
+  }
+  const flowFor = (q: string) => flows.find((f) => f.channel === ch && f.status !== "off" &&
+    (f.match === "exact" || f.match === "contains") && f.keywords.some((k) => k.trim().toLowerCase() === q.trim().toLowerCase()));
+  const welcomeFlow = flows.find((f) => f.channel === "whatsapp" && f.match === "welcome" && f.status !== "off");
+
+  return (
+    <div className="card">
+      <h2 style={{ margin: 0 }}>{item.label}</h2>
+      {state === "loading" ? <span className="muted small">Carregando…</span> : <>
+        {qs.map((q, i) => {
+          const f = q.trim() ? flowFor(q) : null;
+          return (
+            <div key={i} className="row">
+              <input style={{ flex: 1 }} maxLength={80} value={q} placeholder={`Pergunta ${i + 1} (ex.: ${["Qual o preço?", "Onde fica a loja?", "Como comprar no atacado?", "Falar com atendente"][i]})`}
+                onChange={(e) => setQs(qs.map((x, j) => (j === i ? e.target.value : x)))} />
+              {q.trim() && (f
+                ? <span className="chip green" title={`Respondida pelo fluxo “${f.name}”`}>⚡ {f.name.slice(0, 18)}</span>
+                : <button type="button" className="btn small-btn" onClick={() => newFlow(ch, q.trim())}>Criar fluxo</button>)}
+            </div>
+          );
+        })}
+        {item.kind === "wa" && (
+          <label className="row start small">
+            <input type="checkbox" checked={welcome} onChange={(e) => setWelcome(e.target.checked)} />
+            Mensagem de boas-vindas na 1ª conversa
+            {welcome && (welcomeFlow
+              ? <span className="chip green">⚡ {welcomeFlow.name}</span>
+              : <button type="button" className="btn small-btn" onClick={() => newFlow("whatsapp")}>Criar fluxo de boas-vindas</button>)}
+          </label>
+        )}
+        {msg && <div className={`alert ${msg.kind} small`}>{msg.text}</div>}
+        <div className="row end"><button className="btn primary small-btn" disabled={state === "saving"} onClick={save}>{state === "saving" ? "Salvando…" : "Salvar"}</button></div>
+      </>}
     </div>
   );
 }
