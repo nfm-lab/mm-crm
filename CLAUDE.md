@@ -24,7 +24,9 @@ src/                     painel React + Vite (SPA), base "/mm-crm/"
   Disparos.tsx           campanhas (lista, relatório ao vivo, pausar/retomar/cancelar), nova campanha, modelos
   Numeros.tsx            Embedded Signup (coexistência ou número novo) + gestão dos números
   TreinarBot.tsx         configurações do bot, base de conhecimento (FAQ/links/arquivos/texto, com edição), playground
-  Fluxos.tsx             "Respostas prontas" (#fluxos): fluxos por palavra-chave para WhatsApp, Direct/Messenger e comentários
+  Fluxos.tsx             "Respostas prontas" (#fluxos): fluxos por palavra-chave/gatilho para WhatsApp, Direct/Messenger e comentários
+  Bio.tsx / BioPublic.tsx  "Link na bio" (#bio): editor + página pública sem login em /mm-crm/?l=<slug> (public/404.html leva /mm-crm/<slug> para lá)
+  Empresas.tsx           empresas da agência (só is_owner): criar, renomear, abrir; seletor de empresa no menu
 supabase/functions/      Edge Functions (Deno)
   _shared/wa.ts          db, CORS, crmUser(), tokenFor(), graph(), recordOutbound()
   whatsapp-webhook       recebe tudo da Meta (verify_jwt = false!), valida assinatura HMAC, grava, aciona o bot
@@ -75,6 +77,20 @@ supabase db push                      # novas migrações (as atuais já estão 
 Push na `main` publica o painel sozinho (GitHub Actions). Funções e migrações NÃO são publicadas pelo Actions: use o CLI.
 
 ## Regras de negócio importantes
+
+- **Multiempresas num só banco** (08/12/2026): `companies` + `company_members(company_id, email, role)`; `crm_users.is_owner`
+  (dona da agência, vê todas) e `current_company_id` (empresa aberta no painel; RPCs `my_companies`, `set_current_company`,
+  `create_company`, `rename_company`, `team_list/team_save/team_remove`, `crm_me` traz company_id/company_name/is_owner).
+  Toda tabela de dados tem `company_id` (default `company_default()`), RLS `company_id = current_company()`; gatilhos
+  `derive_company()` preenchem pelo número/página/pai. Edge Functions usam `crmCtx(req, body.company_id)` → {email, company, admin};
+  service_role sem company_id = empresa padrão (`internal_settings.default_company`, a Uma Bala). wa_contacts PK (company_id, wa_id);
+  bot_settings/scheduling_settings 1 linha por empresa (o painel ainda filtra `.eq("id", 1)`, que vale porque o RLS já filtra a empresa).
+  Um número/Página/Instagram pertence a uma empresa só (conectar em outra dá erro).
+- Link na bio: `bio_pages` (slug único global) + `bio_links` (clicks); visitante usa só as RPCs `bio_public(slug)` (conta visita) e `bio_click(id)`.
+- Gatilhos das Respostas prontas (`auto_flows.match`): contains | exact | any (comentário) | story_reply | story_mention | ref (link
+  ig.me/m/<@>?ref=<código> ou m.me/<página>?ref=; códigos nas keywords) | default (nada combinou; 1x a cada 12 h por conversa).
+  Webhook detecta story_mention (anexo), reply_to.story e referral.ref. Novo seguidor/curtida/view de story: a Meta não avisa.
+  Lista ManyChat × MM CRM em docs/manychat-recursos.md.
 
 - Papéis (`crm_users.role`): `admin` cria/edita etiquetas, conecta contas/agenda e gerencia a Equipe; `agent` só usa as
   etiquetas do catálogo (`tags`). O gatilho `enforce_contact_tags` barra etiqueta nova vinda de atendente; backend/bot passam livre.

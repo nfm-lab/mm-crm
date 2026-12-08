@@ -5,7 +5,7 @@ type Channel = "whatsapp" | "dm" | "comment";
 type Step = { text: string; delay?: number; buttons?: string[] };
 type Flow = {
   id: string; name: string; channel: Channel; status: "off" | "test" | "on"; account_id: string | null;
-  keywords: string[]; match: "contains" | "exact" | "any"; media_id: string | null; public_replies: string[];
+  keywords: string[]; match: Match; media_id: string | null; public_replies: string[];
   steps: Step[]; runs: number; last_run_at: string | null; created_at: string;
 };
 type Account = { page_id: string; page_name: string | null; ig_username: string | null; login: "facebook" | "unified" };
@@ -18,6 +18,24 @@ const CHANNELS: { id: Channel; label: string; hint: string }[] = [
 ];
 const STATUS: Record<Flow["status"], string> = { off: "Desligado", test: "Teste (só a lista de teste)", on: "Ligado para todos" };
 const BTN_MAX: Record<Channel, number> = { whatsapp: 3, dm: 13, comment: 13 };
+type Match = "contains" | "exact" | "any" | "story_reply" | "story_mention" | "ref" | "default";
+/** Gatilhos de cada canal (o motor fica em supabase/functions/_shared/flows.ts). */
+const MATCHES: Record<Channel, { id: Match; label: string }[]> = {
+  whatsapp: [{ id: "contains", label: "Contém a palavra" }, { id: "exact", label: "Mensagem exata" }, { id: "default", label: "Resposta padrão" }],
+  dm: [{ id: "contains", label: "Contém a palavra" }, { id: "exact", label: "Mensagem exata" }, { id: "story_reply", label: "Respondeu ao story" },
+    { id: "story_mention", label: "Mencionou no story" }, { id: "ref", label: "Link ig.me / m.me" }, { id: "default", label: "Resposta padrão" }],
+  comment: [{ id: "contains", label: "Contém a palavra" }, { id: "exact", label: "Mensagem exata" }, { id: "any", label: "Qualquer comentário" }],
+};
+const KW_REQUIRED = new Set<Match>(["contains", "exact", "ref"]);
+const NO_KW = new Set<Match>(["any", "story_mention", "default"]);
+const MATCH_HELP: Partial<Record<Match, string>> = {
+  any: "Responde todo comentário novo (não as respostas a outros comentários). Se existir um fluxo com palavra-chave que combine, ele tem prioridade sobre este.",
+  story_reply: "Quando alguém responde a um story da conta. Com palavras-chave, só quando a resposta contém uma delas; sem palavras-chave, qualquer resposta a story.",
+  story_mention: "Quando alguém marca a conta no story dela (ótimo para agradecer e mandar um cupom). Vale só para o Instagram.",
+  ref: "Quando a pessoa abre o Direct/Messenger por um link com código (?ref=). Use em anúncios, QR codes, link na bio ou posts. Cada palavra-chave abaixo é um código.",
+  default: "Quando nenhum outro fluxo combina (e a IA não respondeu). Vai no máximo 1 vez a cada 12 h por conversa — ex.: “Recebemos sua mensagem, já já respondemos!”.",
+};
+const matchLabel = (f: Pick<Flow, "match" | "channel">) => MATCHES[f.channel].find((m) => m.id === f.match)?.label ?? f.match;
 
 const blank = (channel: Channel): Omit<Flow, "id" | "runs" | "last_run_at" | "created_at"> => ({
   name: "", channel, status: "test", account_id: null, keywords: [], match: "contains", media_id: null,
@@ -101,9 +119,13 @@ export default function Fluxos() {
                 </select>
               </div>
               <div className="chips top-gap">
-                {f.match === "any" ? <span className="chip green">Qualquer comentário</span> : <>
+                {f.match === "contains" || f.match === "exact" ? <>
                   <span className="muted small">{f.match === "exact" ? "Mensagem exata:" : "Contém:"}</span>
                   {f.keywords.map((k) => <span key={k} className="chip green">{k}</span>)}
+                </> : <>
+                  <span className="chip green">{matchLabel(f)}</span>
+                  {f.keywords.length > 0 && <span className="muted small">{f.match === "ref" ? "códigos:" : "contém:"}</span>}
+                  {f.keywords.map((k) => <span key={k} className="chip">{k}</span>)}
                 </>}
               </div>
               <div className="row end top-gap">
@@ -126,6 +148,10 @@ export default function Fluxos() {
               <li><b>Comentários</b>: a Meta deixa mandar só <b>1 mensagem no Direct</b> até a pessoa responder. Coloque um botão na 1ª
                 mensagem (ex.: "Quero o PDF"): quando ela tocar ou responder qualquer coisa, as próximas mensagens são enviadas. Vale até 7 dias
                 depois do comentário. Resposta pública ao comentário só no Instagram.</li>
+              <li><b>Story</b> (Direct): “Respondeu ao story” e “Mencionou no story” disparam quando alguém responde ou marca a conta nos stories.</li>
+              <li><b>Link ig.me / m.me</b>: gere um link com código (ex.: ?ref=bio) e use no link na bio, anúncio ou QR code — quem abrir o Direct por ele recebe o fluxo.</li>
+              <li><b>Resposta padrão</b>: quando nada combina, no máximo 1 vez a cada 12 h por conversa.</li>
+              <li>Novo seguidor, curtidas e visualizações de story <b>não</b> são avisados pela Meta (nem para o ManyChat): não dá para disparar fluxo por eles.</li>
               <li><b>PDF, catálogo, ingresso</b>: coloque o link na mensagem (Google Drive, site, Linktree).</li>
               <li>Conversa com o bot pausado (🤖 pausado no topo da conversa) não recebe respostas prontas no Direct nem no WhatsApp.</li>
               <li>Até o App Review, no Instagram só funcionam contas adicionadas como Testador do Instagram no app da Meta.</li>
@@ -223,8 +249,9 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     const public_replies = pubs.split("\n").map((x) => x.trim()).filter(Boolean);
     const st = finalSteps.filter((s) => s.text.trim());
     if (!f.name?.trim()) return setErr("Dê um nome ao fluxo.");
-    const anyComment = ch === "comment" && f.match === "any";
-    if (!keywords.length && !anyComment) return setErr("Informe pelo menos uma palavra-chave.");
+    const m: Match = MATCHES[ch].some((x) => x.id === f.match) ? f.match as Match : "contains";
+    if (!keywords.length && KW_REQUIRED.has(m)) return setErr(m === "ref" ? "Informe pelo menos um código do link." : "Informe pelo menos uma palavra-chave.");
+    if (m === "ref" && keywords.some((k) => !/^[a-z0-9_-]+$/i.test(k))) return setErr("Códigos do link: só letras, números, - e _ (sem espaço nem acento).");
     if (!st.length && !(ch === "comment" && public_replies.length)) return setErr("Escreva pelo menos uma mensagem.");
     for (const s of st) {
       if (s.buttons!.length > BTN_MAX[ch]) return setErr(`No ${ch === "whatsapp" ? "WhatsApp" : "Direct"} cabem até ${BTN_MAX[ch]} botões por mensagem.`);
@@ -235,8 +262,8 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     if (f.status === "on" && flow.status !== "on" && !confirm("Salvar LIGADO para todos os clientes? Ele vai responder automaticamente em nome da empresa.")) return;
     const { data: { user } } = await sb.auth.getUser();
     const row = {
-      name: f.name.trim(), channel: ch, status: f.status ?? "test", account_id: f.account_id || null, keywords,
-      match: ch === "comment" || f.match !== "any" ? f.match ?? "contains" : "contains", media_id: ch === "comment" ? f.media_id || null : null,
+      name: f.name.trim(), channel: ch, status: f.status ?? "test", account_id: f.account_id || null,
+      keywords: NO_KW.has(m) ? [] : keywords, match: m, media_id: ch === "comment" ? f.media_id || null : null,
       public_replies: ch === "comment" ? public_replies : [], steps: st, updated_at: new Date().toISOString(),
     };
     setBusy(true);
@@ -248,7 +275,12 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     onSaved();
   }
 
-  const sampleKw = f.match === "any" && ch === "comment" ? "qualquer comentário" : splitList(kw)[0] ?? "palavra-chave";
+  const sampleKw = NO_KW.has(f.match as Match) || (f.match === "story_reply" && !splitList(kw).length)
+    ? matchLabel({ match: f.match as Match, channel: ch }).toLowerCase() : splitList(kw)[0] ?? "palavra-chave";
+  // links com ?ref= para as contas escolhidas (Instagram: ig.me/m/@; Facebook: m.me/página)
+  const refLinks = f.match === "ref" ? accounts.filter((a) => !f.account_id || a.page_id === f.account_id).flatMap((a) =>
+    splitList(kw).map((code) => a.login === "unified" || a.ig_username
+      ? `https://ig.me/m/${a.ig_username}?ref=${code}` : `https://m.me/${a.page_id}?ref=${code}`)) : [];
   return (
     <div className="modal-bg" onClick={onClose}>
       <form className="card modal flow-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
@@ -276,17 +308,26 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
             </div>
             <span className="mini-title">Quando responder</span>
             <div className="seg">
-              <button type="button" className={f.match === "contains" || !f.match ? "active" : ""} onClick={() => setF({ ...f, match: "contains" })}>Contém a palavra</button>
-              <button type="button" className={f.match === "exact" ? "active" : ""} onClick={() => setF({ ...f, match: "exact" })}>Mensagem exata</button>
-              {ch === "comment" && <button type="button" className={f.match === "any" ? "active" : ""} onClick={() => setF({ ...f, match: "any" })}>Qualquer comentário</button>}
+              {MATCHES[ch].map((m) => (
+                <button key={m.id} type="button" className={(f.match ?? "contains") === m.id ? "active" : ""} onClick={() => setF({ ...f, match: m.id })}>{m.label}</button>
+              ))}
             </div>
-            {f.match === "any" && ch === "comment" ? (
-              <p className="muted small tight-top">Responde todo comentário novo (não as respostas a outros comentários). Se existir um fluxo com
-                palavra-chave que combine, ele tem prioridade sobre este.</p>
-            ) : (
-              <label>Palavras-chave (separe por vírgula)
-                <input value={kw} placeholder={ch === "comment" ? "ex.: banana" : "ex.: parceria, divulgação, divulgar, anunciar, permuta"} onChange={(e) => setKw(e.target.value)} />
+            {MATCH_HELP[f.match as Match] && <p className="muted small tight-top">{MATCH_HELP[f.match as Match]}</p>}
+            {!NO_KW.has(f.match as Match) && (
+              <label>{f.match === "ref" ? "Códigos do link (separe por vírgula)" : f.match === "story_reply" ? "Palavras-chave (opcional, separe por vírgula)" : "Palavras-chave (separe por vírgula)"}
+                <input value={kw} placeholder={f.match === "ref" ? "ex.: bio, anuncio-natal, qrcode-loja" : ch === "comment" ? "ex.: banana" : "ex.: parceria, divulgação, divulgar, anunciar, permuta"} onChange={(e) => setKw(e.target.value)} />
               </label>
+            )}
+            {refLinks.length > 0 && (
+              <div className="alert ok small">
+                <b>Links para divulgar</b> (quem abrir recebe este fluxo):
+                {refLinks.map((u) => (
+                  <div key={u} className="row" style={{ justifyContent: "flex-start", marginTop: 4 }}>
+                    <code style={{ wordBreak: "break-all" }}>{u}</code>
+                    <button type="button" className="btn small-btn" onClick={() => navigator.clipboard.writeText(u)}>Copiar</button>
+                  </div>
+                ))}
+              </div>
             )}
             {ch === "comment" && <>
               <label>Post
