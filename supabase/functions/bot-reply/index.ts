@@ -53,7 +53,7 @@ async function knowledge(query: string): Promise<{ text: string; titles: string[
 }
 
 // Gemini gratuito às vezes responde "high demand" (503) ou limite (429): tenta de novo e cai para outros modelos
-const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"];
+const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"]; // 2.5 não aceita contas novas
 const TRANSIENT = [429, 500, 503, 504];
 
 async function gemini(model: string, system: string, turns: Turn[]): Promise<string> {
