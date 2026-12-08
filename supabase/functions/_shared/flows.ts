@@ -3,7 +3,8 @@
 // → gatilho especial (ref, story, boas-vindas) → palavra-chave → IA → resposta padrão.
 // Cada passo pode ter: texto, mídia (imagem/vídeo/áudio/PDF), botões, etiquetas (pôr/tirar), etapa do funil,
 // "pedir dado" (espera a resposta, valida e salva na ficha), "só para seguidores" (Instagram), condição (etiqueta/campo/contato:
-// se não atender, pula o passo ou encerra o fluxo), cartões com link e envio dos dados para um webhook (planilha, Zapier, Make).
+// se não atender, pula o passo ou encerra o fluxo), cartões com link, envio dos dados para um webhook (planilha, Zapier, Make)
+// e inscrição numa sequência do WhatsApp. Cada execução grava eventos em flow_events (relatório por fluxo: cliques em botões etc.).
 import { db, graph, recordOutbound, tokenFor } from "./wa.ts";
 import { ensureThread, linkedPageToken, messagesNode, SocialAccount } from "./social.ts";
 
@@ -15,7 +16,7 @@ export type Step = {
   collect?: Collect | null; collect_key?: string | null; collect_retry?: string | null;
   followers_only?: boolean; gate_text?: string | null;
   cond?: Cond | null; cond_else?: "skip" | "stop";
-  cards?: Card[]; webhook?: string | null;
+  cards?: Card[]; webhook?: string | null; sequence_id?: string | null;
 };
 export type Cond = { type: "tag" | "no_tag" | "field" | "no_field" | "field_eq" | "contact" | "no_contact"; tag?: string; field?: string; value?: string };
 export type Card = { title: string; subtitle?: string | null; image_url?: string | null; url: string; button?: string | null };
@@ -116,7 +117,7 @@ export async function defaultRecentlySent(f: Flow, where: { thread_id?: string; 
 
 const sleep = (s: number) => new Promise((r) => setTimeout(r, Math.min(Math.max(s, 0), MAX_DELAY) * 1000));
 const cleanSteps = (f: Flow) => (f.steps ?? []).filter((s) => s && (s.text?.trim() || s.media?.url || s.cards?.length ||
-  s.tags_add?.length || s.tags_remove?.length || s.stage_id || s.webhook));
+  s.tags_add?.length || s.tags_remove?.length || s.stage_id || s.webhook || s.sequence_id));
 const label = (f: Flow) => `flow:${f.name}`.slice(0, 120);
 const MEDIA_LABEL: Record<Media["type"], string> = { image: "imagem", video: "vídeo", audio: "áudio", document: "arquivo" };
 const mediaNote = (m: Media) => `[${MEDIA_LABEL[m.type]}${m.name ? `: ${m.name}` : ""}]`;
@@ -183,6 +184,8 @@ async function updateContact(company: string, waId: string, patch: (c: any) => R
 /** Etiquetas e etapa do funil do passo. */
 async function applyActions(t: Target, s: Step) {
   const hasTags = (s.tags_add?.length ?? 0) + (s.tags_remove?.length ?? 0) > 0;
+  const seqWa = t.kind === "wa" ? t.waId : t.thread.wa_id;
+  if (s.sequence_id && seqWa) await enrollSequence(t.company, s.sequence_id, seqWa, `fluxo`);
   if (!hasTags && !s.stage_id) return;
   const contactPatch = (c: any) => ({
     ...(hasTags ? { tags: mergeTags(c.tags, s.tags_add, s.tags_remove) } : {}),
@@ -240,6 +243,46 @@ async function setPending(t: Target, flowId: string | null, step: number | null,
   else await db.from("social_threads").update(p).eq("id", t.thread.id);
 }
 const clearPending = (t: Target) => setPending(t, null, null, null);
+
+/* ---------- Relatório (flow_events) ---------- */
+
+const convOf = (t: Target) => t.kind === "wa" ? `wa:${t.waId}` : t.thread.id;
+async function logEvent(company: string, flowId: string, conv: string, kind: string, step?: number | null, lbl?: string | null, data?: unknown) {
+  const { error } = await db.from("flow_events").insert({ company_id: company, flow_id: flowId, conv, kind, step: step ?? null,
+    label: lbl ? String(lbl).slice(0, 200) : null, data: data ?? null });
+  if (error) console.warn("fluxo: evento não gravado", kind, error.message);
+}
+const ev = (t: Target, f: Flow, kind: string, step?: number | null, lbl?: string | null, data?: unknown) =>
+  logEvent(t.company, f.id, convOf(t), kind, step, lbl, data);
+const cleanButtons = (b?: string[]) => (b ?? []).map((x) => x.trim()).filter(Boolean);
+
+/** A mensagem é o toque num botão de um fluxo (enviado nas últimas 24 h para esta conversa)? Grava o clique. */
+export async function trackClick(company: string, conv: string, text?: string | null) {
+  const n = norm(text);
+  if (!n) return;
+  const since = new Date(Date.now() - 86_400_000).toISOString();
+  const { data } = await db.from("flow_events").select("flow_id, step, data").eq("company_id", company).eq("conv", conv)
+    .eq("kind", "buttons").gte("at", since).order("at", { ascending: false }).limit(5);
+  for (const e of data ?? []) {
+    const hit = ((e.data as any)?.buttons ?? []).find((b: string) => norm(b) === n);
+    if (hit) return await logEvent(company, e.flow_id, conv, "click", e.step, hit);
+  }
+}
+export const waConv = (waId: string) => `wa:${waId}`;
+
+/* ---------- Sequências do WhatsApp ---------- */
+
+/** Inscreve o contato do WhatsApp na sequência (se ativa e ele não saiu do marketing). Já inscrito: nada muda. */
+export async function enrollSequence(company: string, seqId: string, waId: string, source: string) {
+  const { data: seq } = await db.from("sequences").select("id, steps, active").eq("id", seqId).eq("company_id", company).maybeSingle();
+  if (!seq?.active) return;
+  const { data: c } = await db.from("wa_contacts").select("opted_out").eq("company_id", company).eq("wa_id", waId).maybeSingle();
+  if (!c || c.opted_out) return;
+  const h = Number((seq.steps as any[])?.[0]?.delay_hours ?? 0);
+  const { error } = await db.from("sequence_enrollments").insert({ company_id: company, sequence_id: seq.id, wa_id: waId,
+    next_at: new Date(Date.now() + Math.max(h, 0) * 3_600_000).toISOString(), source: source.slice(0, 120) });
+  if (error && error.code !== "23505") console.warn("sequência: inscrição falhou", error.message);
+}
 
 /* ---------- Envio ---------- */
 
@@ -409,7 +452,7 @@ function safeUrl(u?: string | null) {
   } catch { return null; }
 }
 
-async function postWebhook(t: Target, f: Flow, step: number, url: string) {
+async function postWebhook(t: Target, f: Flow, step: number, url: string): Promise<void> {
   const p = await profileOf(t);
   const payload = {
     event: "flow_step", flow: f.name, flow_id: f.id, step: step + 1, at: new Date().toISOString(),
@@ -427,7 +470,11 @@ async function postWebhook(t: Target, f: Flow, step: number, url: string) {
     const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       signal: AbortSignal.timeout(8000), redirect: "follow" });
     console.log("fluxo: webhook", f.name, new URL(url).hostname, r.status);
-  } catch (e) { console.warn("fluxo: webhook falhou", f.name, (e as Error).message); }
+    await ev(t, f, r.ok ? "webhook_ok" : "webhook_fail", step, `HTTP ${r.status}`);
+  } catch (e) {
+    console.warn("fluxo: webhook falhou", f.name, (e as Error).message);
+    await ev(t, f, "webhook_fail", step, (e as Error).message);
+  }
 }
 
 /* ---------- Só para seguidores (Instagram) ---------- */
@@ -465,7 +512,7 @@ async function runSteps(f: Flow, t: Target, from = 0, opts: { skipGate?: boolean
     const s = steps[i];
     // condição: se não atender, pula este passo ou encerra o fluxo (o "Já segui" volta ao passo sem testar de novo)
     if (s.cond?.type && !(opts.skipGate && i === from) && !(await condOk(t, s.cond))) {
-      if (s.cond_else === "stop") return { flow: f.name, sent, stopped: i + 1 };
+      if (s.cond_else === "stop") { await ev(t, f, "stopped", i, "condição"); return { flow: f.name, sent, stopped: i + 1 }; }
       continue;
     }
     await sleep(s.delay ?? (i > 0 ? 2 : 0));
@@ -478,6 +525,9 @@ async function runSteps(f: Flow, t: Target, from = 0, opts: { skipGate?: boolean
     }
     await send(t, s, f);
     sent++;
+    if (s.text?.trim() || s.media?.url || cleanCards(s).length) await ev(t, f, "sent", i, (s.text ?? "").trim().slice(0, 80) || null);
+    const btns = cleanButtons(s.buttons);
+    if (btns.length) await ev(t, f, "buttons", i, null, { buttons: btns });
     await applyActions(t, s);
     const hook = safeUrl(s.webhook);
     if (hook) await postWebhook(t, f, i, hook);
@@ -517,6 +567,7 @@ async function continueFlow(t: Target, p: { pending_flow_id?: string | null; pen
   const value = collectValue(step.collect!, text);
   if (value) {
     await saveField(t, step, value);
+    await ev(t, flow, "collected", at, fieldKey(step));
     return await runSteps(flow, t, at + 1);
   }
   if (kind === "collect_retry") { await clearPending(t); return null; }   // 2ª resposta inválida: desiste
@@ -528,7 +579,9 @@ async function continueFlow(t: Target, p: { pending_flow_id?: string | null; pen
 /* ---------- WhatsApp ---------- */
 
 export async function runWhatsappFlow(f: Flow, phoneNumberId: string, waId: string) {
-  const r = await runSteps(f, { kind: "wa", company: f.company_id, phoneNumberId, waId });
+  const t: Target = { kind: "wa", company: f.company_id, phoneNumberId, waId };
+  await ev(t, f, "run");
+  const r = await runSteps(f, t);
   await db.rpc("flow_ran", { p_id: f.id });
   return r;
 }
@@ -542,7 +595,9 @@ export async function continueWhatsapp(company: string, phoneNumberId: string, c
 /* ---------- Direct do Instagram / Messenger ---------- */
 
 export async function runDmFlow(f: Flow, acc: SocialAccount, thread: Thread, from = 0) {
-  const r = await runSteps(f, { kind: "dm", company: acc.company_id, acc, thread }, from);
+  const t: Target = { kind: "dm", company: acc.company_id, acc, thread };
+  if (from === 0) await ev(t, f, "run");
+  const r = await runSteps(f, t, from);
   if (from === 0) await db.rpc("flow_ran", { p_id: f.id });
   return r;
 }
@@ -605,6 +660,10 @@ export async function runCommentFlow(f: Flow, acc: SocialAccount, c: any) {
       await db.from("social_threads").update({ last_message_at: now }).eq("id", tid);
       const { data: thread } = await db.from("social_threads").select("*").eq("id", tid).single();
       const t: Target = { kind: "dm", company: acc.company_id, acc, thread };
+      await ev(t, f, "run", null, "comentário");
+      await ev(t, f, "sent", 0, text.slice(0, 80));
+      const btns = cleanButtons(buttons);
+      if (btns.length && !gated) await ev(t, f, "buttons", 0, null, { buttons: btns });
       if (gated) await setPending(t, f.id, 0, "gate");
       else {
         // (a resposta privada é só texto: mídia no 1º passo de um fluxo de comentário não vai — o painel avisa)

@@ -1,5 +1,8 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { BusinessNumber, callFn, getMe, listNumbers, listStages, listTags, sb, Stage, Tag } from "./lib";
+import FlowReport from "./FlowReport";
+import { QrToggle } from "./QrCode";
+import Sequencias, { listSequences } from "./Sequencias";
 
 type Channel = "whatsapp" | "dm" | "comment";
 type Media = { url: string; type: "image" | "video" | "audio" | "document"; name?: string | null };
@@ -9,8 +12,9 @@ type Step = {
   tags_add?: string[]; tags_remove?: string[]; stage_id?: number | null;
   collect?: Collect | null; collect_key?: string | null; collect_retry?: string | null;
   followers_only?: boolean; gate_text?: string | null;
-  cond?: Cond | null; cond_else?: "skip" | "stop"; cards?: Card[]; webhook?: string | null;
+  cond?: Cond | null; cond_else?: "skip" | "stop"; cards?: Card[]; webhook?: string | null; sequence_id?: string | null;
 };
+type SeqOpt = { id: string; name: string; active: boolean };
 type CondType = "tag" | "no_tag" | "field" | "no_field" | "field_eq" | "contact" | "no_contact";
 type Cond = { type: CondType; tag?: string; field?: string; value?: string };
 type Card = { title: string; subtitle?: string | null; image_url?: string | null; url: string; button?: string | null };
@@ -85,7 +89,8 @@ const splitList = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolea
 
 export default function Fluxos() {
   const [channel, setChannel] = useState<Channel>("dm");
-  const [view, setView] = useState<"flows" | "welcome">("flows");
+  const [view, setView] = useState<"flows" | "welcome" | "sequences">("flows");
+  const [report, setReport] = useState<Flow | null>(null);
   const [flows, setFlows] = useState<Flow[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [numbers, setNumbers] = useState<BusinessNumber[]>([]);
@@ -137,11 +142,13 @@ export default function Fluxos() {
             </button>
           ))}
           <button className={view === "welcome" ? "active" : ""} onClick={() => setView("welcome")}>👋 Boas-vindas e menu</button>
+          <button className={view === "sequences" ? "active" : ""} onClick={() => setView("sequences")}>⏱ Sequências</button>
         </div>
       </div>
       {view === "welcome" && <Welcome accounts={accounts} numbers={numbers} flows={flows}
         newFlow={(ch, question) => setEditing({ ...blank(ch), name: question ? `Pergunta: ${question}` : "Boas-vindas",
           match: question ? "exact" : "welcome", keywords: question ? [question] : [] })} />}
+      {view === "sequences" && <Sequencias numbers={numbers} />}
       {view === "flows" && <p className="muted small">{current.hint}</p>}
       {err && <div className="alert err slim">{err}</div>}
 
@@ -173,6 +180,7 @@ export default function Fluxos() {
                 </>}
               </div>
               <div className="row end top-gap">
+                <button className="btn small-btn" onClick={() => setReport(f)}>📊 Relatório</button>
                 <button className="btn small-btn" onClick={() => setEditing(f)}>Editar</button>
                 <button className="btn small-btn" onClick={() => { const { id: _id, runs: _r, last_run_at: _l, created_at: _c, ...rest } = f; setEditing({ ...rest, name: `${f.name} (cópia)`, status: "test" }); }}>Duplicar</button>
                 <button className="btn small-btn danger" onClick={() => remove(f)}>Excluir</button>
@@ -206,6 +214,9 @@ export default function Fluxos() {
               <li><b>Cartões com link</b>: carrossel com imagem, título e botão de link no Direct/Messenger; no WhatsApp cada cartão vai como mensagem com botão.</li>
               <li><b>Planilha / webhook</b> (administrador): manda os dados da pessoa para uma planilha do Google, Zapier ou Make.</li>
               <li><b>Menu fixo</b> do Direct/Messenger: na aba 👋 Boas-vindas e menu.</li>
+              <li><b>📊 Relatório</b>: quantas vezes o fluxo rodou, mensagens enviadas, cliques em cada botão e dados coletados.</li>
+              <li><b>QR code</b>: links ig.me/m.me (gatilho “Link”) e links wa.me com a palavra-chave (WhatsApp) têm QR para baixar e imprimir.</li>
+              <li><b>Sequências</b> (WhatsApp): mensagens programadas com modelos aprovados; um passo pode inscrever a pessoa (aba ⏱ Sequências).</li>
               <li>Conversa com o bot pausado (🤖 pausado no topo da conversa) não recebe respostas prontas no Direct nem no WhatsApp.</li>
               <li>Até o App Review, no Instagram só funcionam contas adicionadas como Testador do Instagram no app da Meta.</li>
             </ul>
@@ -217,6 +228,7 @@ export default function Fluxos() {
         <Editor flow={editing} accounts={accounts} numbers={numbers} onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); load(); }} />
       )}
+      {report && <FlowReport flow={report} onClose={() => setReport(null)} />}
     </div>
   );
 }
@@ -263,7 +275,9 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
   const [stages, setStages] = useState<Stage[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   const [admin, setAdmin] = useState(false);
+  const [seqs, setSeqs] = useState<SeqOpt[]>([]);
   const ch = f.channel as Channel;
+  useEffect(() => { listSequences().then(setSeqs); }, []);
   useEffect(() => { listTags().then(setTags); listStages().then(setStages); getMe().then((m) => setAdmin(m?.role === "admin" || !!m?.is_owner)); }, []);
   const steps = f.steps ?? [];
 
@@ -318,6 +332,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
       url: c.url.trim(), button: c.button?.trim() || null })).filter((c) => c.title || c.url);
     if (cards.length) out.cards = cards;
     if (s.webhook?.trim()) out.webhook = s.webhook.trim();
+    if (s.sequence_id && ch !== "comment") out.sequence_id = s.sequence_id;
     return out;
   }), [steps, btnText, ch]);
 
@@ -326,7 +341,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
     setErr(null);
     const keywords = splitList(kw);
     const public_replies = pubs.split("\n").map((x) => x.trim()).filter(Boolean);
-    const st = finalSteps.filter((s) => s.text.trim() || s.media?.url || s.cards?.length || s.tags_add?.length || s.tags_remove?.length || s.stage_id || s.webhook);
+    const st = finalSteps.filter((s) => s.text.trim() || s.media?.url || s.cards?.length || s.tags_add?.length || s.tags_remove?.length || s.stage_id || s.webhook || s.sequence_id);
     if (!f.name?.trim()) return setErr("Dê um nome ao fluxo.");
     const m: Match = MATCHES[ch].some((x) => x.id === f.match) ? f.match as Match : "contains";
     if (!keywords.length && KW_REQUIRED.has(m)) return setErr(m === "ref" ? "Informe pelo menos um código do link." : "Informe pelo menos uma palavra-chave.");
@@ -373,6 +388,11 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
   const refLinks = f.match === "ref" ? accounts.filter((a) => !f.account_id || a.page_id === f.account_id).flatMap((a) =>
     splitList(kw).map((code) => a.login === "unified" || a.ig_username
       ? `https://ig.me/m/${a.ig_username}?ref=${code}` : `https://m.me/${a.page_id}?ref=${code}`)) : [];
+  // WhatsApp: link wa.me que já abre a conversa com a palavra-chave digitada (para QR code em loja, etiqueta, cartão)
+  const waLinks = ch === "whatsapp" && (f.match === "contains" || f.match === "exact" || !f.match)
+    ? numbers.filter((n) => (f.account_id ? n.phone_number_id === f.account_id : n.active) && n.display_phone_number)
+      .flatMap((n) => splitList(kw).slice(0, 3).map((k) => `https://wa.me/${n.display_phone_number!.replace(/\D/g, "")}?text=${encodeURIComponent(k)}`))
+    : [];
   return (
     <div className="modal-bg" onClick={onClose}>
       <form className="card modal flow-modal" onClick={(e) => e.stopPropagation()} onSubmit={save}>
@@ -417,6 +437,19 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
                   <div key={u} className="row" style={{ justifyContent: "flex-start", marginTop: 4 }}>
                     <code style={{ wordBreak: "break-all" }}>{u}</code>
                     <button type="button" className="btn small-btn" onClick={() => navigator.clipboard.writeText(u)}>Copiar</button>
+                    <QrToggle url={u} name={`qr-${f.name ?? "fluxo"}-${u.split("ref=")[1] ?? ""}`} />
+                  </div>
+                ))}
+              </div>
+            )}
+            {waLinks.length > 0 && (
+              <div className="alert ok small">
+                <b>Links e QR code</b> (abrem o WhatsApp com a palavra-chave já escrita; a pessoa só toca em enviar):
+                {waLinks.map((u) => (
+                  <div key={u} className="row wrap" style={{ justifyContent: "flex-start", marginTop: 4 }}>
+                    <code style={{ wordBreak: "break-all" }}>{u}</code>
+                    <button type="button" className="btn small-btn" onClick={() => navigator.clipboard.writeText(u)}>Copiar</button>
+                    <QrToggle url={u} name={`qr-${f.name ?? "fluxo"}`} />
                   </div>
                 ))}
               </div>
@@ -454,7 +487,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
                   onChange={(e) => setStep(i, { text: e.target.value })} />
                 <input value={btnText[i] ?? ""} placeholder={`Botões (opcional, separe por vírgula; até ${BTN_MAX[ch]}, 20 letras cada)`}
                   onChange={(e) => { const b = [...btnText]; b[i] = e.target.value; setBtnText(b); }} />
-                <StepExtras step={s} index={i} channel={ch} tags={tags} stages={stages} admin={admin} open={open === i}
+                <StepExtras step={s} index={i} channel={ch} tags={tags} stages={stages} seqs={seqs} admin={admin} open={open === i}
                   toggle={() => setOpen(open === i ? null : i)} set={(p) => setStep(i, p)} />
               </div>
             ))}
@@ -502,6 +535,7 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
                   </div>) : null}
                 {s.collect && <div className="muted small center-text">⏳ espera a resposta ({COLLECT[s.collect]}) e salva na ficha</div>}
                 {s.webhook && <div className="muted small center-text">📤 envia os dados para {(() => { try { return new URL(s.webhook!).hostname; } catch { return "o webhook"; } })()}</div>}
+                {s.sequence_id && <div className="muted small center-text">⏱ inscreve na sequência “{seqs.find((q) => q.id === s.sequence_id)?.name ?? "?"}”</div>}
               </div>
             ))}
           </div>
@@ -517,8 +551,8 @@ function Editor({ flow, accounts, numbers, onClose, onSaved }: {
 }
 
 /** Mídia, etiquetas, etapa do funil, pedir dado e "só para seguidores" de uma mensagem do fluxo. */
-function StepExtras({ step: s, index: i, channel: ch, tags, stages, admin, open, toggle, set }: {
-  step: Step; index: number; channel: Channel; tags: Tag[]; stages: Stage[]; admin: boolean; open: boolean; toggle: () => void; set: (p: Partial<Step>) => void;
+function StepExtras({ step: s, index: i, channel: ch, tags, stages, seqs, admin, open, toggle, set }: {
+  step: Step; index: number; channel: Channel; tags: Tag[]; stages: Stage[]; seqs: SeqOpt[]; admin: boolean; open: boolean; toggle: () => void; set: (p: Partial<Step>) => void;
 }) {
   const [uploading, setUploading] = useState(false);
   const [upErr, setUpErr] = useState<string | null>(null);
@@ -531,6 +565,7 @@ function StepExtras({ step: s, index: i, channel: ch, tags, stages, admin, open,
     s.cond?.type && "🔀 condição",
     s.cards?.length && `🔗 ${s.cards.length} cartão${s.cards.length > 1 ? "ões" : ""}`,
     s.webhook && "📤 webhook",
+    s.sequence_id && "⏱ sequência",
   ].filter(Boolean).join(" · ");
 
   async function upload(file: File, done: (m: Media) => void) {
@@ -660,6 +695,16 @@ function StepExtras({ step: s, index: i, channel: ch, tags, stages, admin, open,
           {cards.length < 10 && <button type="button" className="btn small-btn" onClick={() => set({ cards: [...cards, { title: "", url: "" }] })}>+ Cartão</button>}
           {cards.length > 0 && ch === "comment" && i === 0 && <span className="muted small">Na 1ª mensagem de um fluxo de comentário os cartões não vão (resposta privada é só texto).</span>}
           {cards.length > 0 && <span className="muted small">Os cartões vão depois do texto desta mensagem.</span>}
+
+          {ch !== "comment" || i > 0 ? <>
+            <span className="mini-title">Inscrever na sequência do WhatsApp</span>
+            <select value={s.sequence_id ?? ""} onChange={(e) => set({ sequence_id: e.target.value || null })}>
+              <option value="">não inscrever</option>
+              {seqs.map((q) => <option key={q.id} value={q.id}>{q.name}{q.active ? "" : " (desligada)"}</option>)}
+            </select>
+            {s.sequence_id && <span className="muted small">{ch === "whatsapp" ? "A pessoa entra na sequência quando esta mensagem é enviada."
+              : "No Direct, só entra quem já informou o WhatsApp (use “Pedir dado → WhatsApp” antes)."} Sequências: aba ⏱ Sequências.</span>}
+          </> : null}
 
           {(admin || s.webhook) && <>
             <span className="mini-title">Enviar dados para planilha / webhook</span>

@@ -42,11 +42,11 @@ Levantamento de 08/12/2026. Legenda: ✅ já temos · 🟢 dá para fazer · �
 | Recurso | Situação | Observação |
 |---|---|---|
 | **Link na bio** | ✅ | Tela "Link na bio" (visitas e cliques) |
-| QR code / link de entrada no Direct e WhatsApp | 🟢 | Gera `ig.me` e `wa.me` com ref |
+| QR code / link de entrada no Direct e WhatsApp | ✅ | No editor do fluxo: links `ig.me`/`m.me` com ref e `wa.me` com a palavra-chave, com QR para baixar (PNG); QR também no Link na bio |
 | Transmissão no WhatsApp (modelos aprovados) | ✅ | Disparos |
 | Transmissão no Instagram/Messenger para todos | 🔴 | Só dentro de 24h da última mensagem da pessoa (regra da Meta) |
-| Sequências (mensagem no dia 1, 3, 7) | 🟡 | WhatsApp com modelos; Instagram só dentro de 24h |
-| Relatório por fluxo (execuções, cliques) | 🟡 | Hoje: execuções; dá para somar cliques em botões |
+| Sequências (mensagem no dia 1, 3, 7) | ✅ | WhatsApp (aba ⏱ Sequências): modelos aprovados ou texto dentro de 24 h; entra por etiqueta, número ou passo do fluxo; para em opt-out e (opcional) quando responde. Instagram: não (só 24 h) |
+| Relatório por fluxo (execuções, cliques) | ✅ | 📊 Relatório: disparos, pessoas, mensagens, cliques por botão (com %), dados coletados, webhooks; 7/30/90 dias |
 
 ## Ordem sugerida
 1. ~~Gatilhos de story (resposta e menção) e link `ig.me?ref=`~~ — feito.
@@ -55,4 +55,5 @@ Levantamento de 08/12/2026. Legenda: ✅ já temos · 🟢 dá para fazer · �
 4. ~~Imagem/PDF nas mensagens~~ — feito.
 5. ~~"Só para seguidores"~~ — feito; passa a filtrar de verdade depois do App Review.
 6. ~~Menu fixo, condições, cartões com link, planilha/webhook~~ — feito.
-7. Próximos candidatos: relatório por fluxo (cliques em botões), QR code dos links, sequências no WhatsApp com modelos.
+7. ~~Relatório por fluxo (cliques em botões), QR code dos links, sequências no WhatsApp com modelos~~ — feito.
+8. Próximos candidatos: teste A/B de mensagens do fluxo, gatilho por palavra-chave em respostas de story com mídia, exportar relatório em CSV.

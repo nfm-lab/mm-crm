@@ -25,6 +25,7 @@ src/                     painel React + Vite (SPA), base "/mm-crm/"
   Numeros.tsx            Embedded Signup (coexistência ou número novo) + gestão dos números
   TreinarBot.tsx         configurações do bot, base de conhecimento (FAQ/links/arquivos/texto, com edição), playground
   Fluxos.tsx             "Respostas prontas" (#fluxos): fluxos por palavra-chave/gatilho para WhatsApp, Direct/Messenger e comentários
+  FlowReport.tsx         📊 relatório de um fluxo (RPC flow_report); Sequencias.tsx = aba ⏱ Sequências; QrCode.tsx = QR (pacote qrcode)
   Bio.tsx / BioPublic.tsx  "Link na bio" (#bio): editor + página pública sem login em /mm-crm/?l=<slug> (public/404.html leva /mm-crm/<slug> para lá)
   Empresas.tsx           empresas da agência (só is_owner): criar, renomear, abrir; seletor de empresa no menu
 supabase/functions/      Edge Functions (Deno)
@@ -36,6 +37,7 @@ supabase/functions/      Edge Functions (Deno)
   wa-admin               connect_number, register_number, refresh_number, coexistence_sync, set_active, sync_templates, create_template
   campaign-run           preview/start/pause/resume/cancel + chamada do agendador (header x-cron-key); público aceita list_ids
   social                 connect (admin, Páginas/Messenger), connect_instagram (admin, login unificado), sync_comments, send_dm, reply_comment, private_reply, hide_comment, mark_read
+  sequence-run           Sequências do WhatsApp: agendador (x-cron-key, pg_cron mm-crm-sequences a cada 5 min) + run_now do painel
   calendar               OAuth do Google (verify_jwt = false; GET = retorno do Google), slots, events, book, cancel
   _shared/social.ts      eventos object=instagram|page do webhook (Direct, Messenger, comentários)
   _shared/flows.ts       motor das Respostas prontas (findFlow, runWhatsappFlow, runDmFlow, runCommentFlow, continuePending)
@@ -133,6 +135,15 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
   mensagem com o texto da pergunta. WhatsApp = `wa-admin` get_automation/set_automation (`conversational_automation`: até 4
   prompts + `enable_welcome_message`); o webhook recebe `request_welcome` → bot-reply `trigger: welcome` → fluxo com match `welcome`.
   Menu fixo (IG/Messenger): `social` get_menu/set_menu (`persistent_menu`; Messenger pede `get_started`, criado se a Meta exigir).
+- Relatório por fluxo (08/12): `flow_events` (kind run|sent|buttons|click|collected|stopped|webhook_ok|webhook_fail, conv =
+  `wa:<wa_id>` ou id da social_thread) gravado pelo motor; clique = mensagem que bate com um botão enviado nas últimas 24 h
+  (`trackClick` no bot-reply, antes dos fluxos). Painel lê a RPC `flow_report(p_flow, p_days)`.
+- Sequências do WhatsApp (08/12): `sequences` (steps `[{delay_hours, kind template|text, template_name, language, category,
+  params{header,body[]}, text}]`, stop_on_reply, phone_number_id opcional) + `sequence_enrollments` (1 ativa por
+  sequência/contato; status active|done|stopped). Entra por RPC `sequence_enroll(p_seq, p_tag, p_wa_ids)` ou passo de fluxo
+  `sequence_id` (Direct só com wa_id ligado; sequência desligada não inscreve). `sequence-run`: opted_out → para; respondeu
+  depois de inscrito + stop_on_reply → para; modelo MARKETING sem opt-in → para; texto fora de 24 h → pula; erro fatal → tenta em 1 h;
+  outros erros 3 tentativas. sent_by = `seq:<nome>`. Precisa de modelo aprovado (a SAC Uma Bala ainda não tem).
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.

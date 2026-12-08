@@ -9,7 +9,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { companyOfNumber, crmCtx, graph, recordOutbound, tokenFor } from "../_shared/wa.ts";
 import { accountBy, ensureThread, messagesNode } from "../_shared/social.ts";
-import { continuePending, continueWhatsapp, defaultRecentlySent, findFlow, runCommentFlow, runDmFlow, runWhatsappFlow, Trigger } from "../_shared/flows.ts";
+import { continuePending, continueWhatsapp, defaultRecentlySent, findFlow, runCommentFlow, runDmFlow, runWhatsappFlow, trackClick, Trigger, waConv } from "../_shared/flows.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -157,6 +157,7 @@ async function replyToContact(waId: string, phoneNumberId: string, trigger: Trig
   if (contact && contact.bot_enabled !== false) {
     const { data: lastIn } = await db.from("wa_messages").select("body").eq("company_id", company).eq("wa_id", waId).eq("direction", "in")
       .order("sent_at", { ascending: false }).limit(1);
+    await trackClick(company, waConv(waId), lastIn?.[0]?.body);   // toque num botão de fluxo → relatório
     const pending = await continueWhatsapp(company, phoneNumberId, contact, lastIn?.[0]?.body);
     if (pending) return pending;
     const flow = await findFlow(company, "whatsapp", phoneNumberId, lastIn?.[0]?.body, who);
@@ -237,6 +238,7 @@ async function replySocialDm(threadId: string, mid?: string, trigger: Trigger = 
   const who = [t.username, t.name];
   let body: string | null = null;
   if (mid) body = (await db.from("social_messages").select("body").eq("id", mid).maybeSingle()).data?.body ?? null;
+  if (body) await trackClick(company, t.id, body);   // toque num botão de fluxo → relatório
   if (t.bot_enabled) {
     // 1) link ig.me/m.me com ref; 2) story (resposta/menção); 3) resto de um fluxo de comentário; 4) palavra-chave
     if (trigger !== "message") {

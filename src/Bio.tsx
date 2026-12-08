@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { sb } from "./lib";
 import { autoIcon, BioView } from "./BioPublic";
+import { QrToggle } from "./QrCode";
 
 type Page = {
   id: string; slug: string; title: string; description: string | null; avatar_url: string | null;
@@ -141,6 +142,7 @@ export default function Bio() {
                   <b>Link para a bio:</b>
                   <a href={bioUrl(current.slug)} target="_blank" rel="noreferrer">{bioUrl(current.slug)}</a>
                   <button className="btn small-btn" onClick={() => { navigator.clipboard.writeText(bioUrl(current.slug)); setMsg({ kind: "ok", text: "Link copiado." }); }}>Copiar</button>
+                  <QrToggle url={bioUrl(current.slug)} name={`qr-bio-${current.slug}`} />
                 </div>
                 <label className="mini">Endereço (depois do ?l=)
                   <input value={draft.slug} onChange={(e) => setDraft({ ...draft, slug: slugify(e.target.value) })} />
