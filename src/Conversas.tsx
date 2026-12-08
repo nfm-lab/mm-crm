@@ -52,8 +52,8 @@ export default function Conversas() {
   async function loadMessages(waId: string) {
     const { data } = await sb.from("wa_messages")
       .select("id, wa_id, direction, source, type, body, status, sent_at, sent_by, business_phone_number_id")
-      .eq("wa_id", waId).order("sent_at", { ascending: true }).limit(500);
-    setMessages((data ?? []) as Message[]);
+      .eq("wa_id", waId).order("sent_at", { ascending: false }).limit(500); // as 500 mais recentes
+    setMessages(((data ?? []) as Message[]).reverse());
   }
 
   useEffect(() => {
@@ -96,7 +96,7 @@ export default function Conversas() {
 
   async function send(e: FormEvent) {
     e.preventDefault();
-    if (!selected || !text.trim()) return;
+    if (!selected || !text.trim() || !windowOpen) return;
     setSending(true); setError(null);
     try {
       await callFn("send-message", { to: selected, text: text.trim() });
@@ -180,18 +180,18 @@ export default function Conversas() {
             </div>
             {!windowOpen && (
               <div className="alert warn slim">
-                Fora da janela de 24h: o WhatsApp só aceita <b>modelos aprovados</b> para este contato até ele mandar uma nova mensagem.
+                Fora da janela de 24h: o WhatsApp só aceita <b>modelos aprovados</b> para este contato até ele mandar uma nova mensagem. Para chamar o cliente agora, use um modelo em <a href="#disparos">Disparos</a>.
               </div>
             )}
             {error && <div className="alert err slim">{error}</div>}
             <form className="composer" onSubmit={send}>
               <textarea
-                placeholder={windowOpen ? "Escreva uma mensagem…" : "Janela fechada — texto livre será recusado"}
-                value={text} rows={2}
+                placeholder={windowOpen ? "Escreva uma mensagem…" : "Janela de 24h fechada — envio bloqueado até o cliente escrever de novo"}
+                value={text} rows={2} disabled={!windowOpen}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(e as unknown as FormEvent); } }}
               />
-              <button className="btn primary" disabled={sending || !text.trim()}>{sending ? "…" : "Enviar"}</button>
+              <button className="btn primary" disabled={sending || !text.trim() || !windowOpen}>{sending ? "…" : "Enviar"}</button>
             </form>
           </>
         )}

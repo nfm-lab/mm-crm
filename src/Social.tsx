@@ -110,7 +110,7 @@ function Direct({ accounts }: { accounts: Account[] }) {
 
   async function send(e: FormEvent) {
     e.preventDefault();
-    if (!thread || !text.trim()) return;
+    if (!thread || !text.trim() || !windowOpen) return;
     setSending(true); setErr(null);
     try { await callFn("social", { action: "send_dm", thread_id: thread.id, text: text.trim() }); setText(""); loadMsgs(thread.id); }
     catch (e2) { setErr((e2 as Error).message); }
@@ -180,9 +180,9 @@ function Direct({ accounts }: { accounts: Account[] }) {
             {!windowOpen && <div className="alert warn slim">Passaram mais de 24h desde a última mensagem do cliente: a Meta só aceita resposta depois que ele escrever de novo.</div>}
             {err && <div className="alert err slim">{err}</div>}
             <form className="composer" onSubmit={send}>
-              <textarea rows={2} placeholder="Escreva uma mensagem…" value={text} onChange={(e) => setText(e.target.value)}
+              <textarea rows={2} disabled={!windowOpen} placeholder={windowOpen ? "Escreva uma mensagem…" : "Janela de 24h fechada — envio bloqueado até o cliente escrever de novo"} value={text} onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(e as unknown as FormEvent); } }} />
-              <button className="btn primary" disabled={sending || !text.trim()}>{sending ? "…" : "Enviar"}</button>
+              <button className="btn primary" disabled={sending || !text.trim() || !windowOpen}>{sending ? "…" : "Enviar"}</button>
             </form>
           </>
         )}
