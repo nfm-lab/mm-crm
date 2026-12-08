@@ -18,6 +18,7 @@ function statusIcon(m: Message) {
 function senderLabel(m: Message) {
   if (m.direction === "in") return null;
   if (m.sent_by === "bot") return "🤖 Bot";
+  if (m.sent_by?.startsWith("flow:")) return `⚡ ${m.sent_by.slice(5)}`;
   if (m.sent_by?.startsWith("agent:")) return `👤 ${m.sent_by.slice(6).split("@")[0]}`;
   if (m.sent_by?.startsWith("campaign:")) return "📣 Disparo";
   if (m.source === "app") return "📱 App do celular";
@@ -169,7 +170,7 @@ export default function Conversas() {
             </header>
             <div className="messages scroll">
               {messages.map((m) => (
-                <div key={m.id} className={m.direction === "in" ? "bubble in" : `bubble out ${m.sent_by === "bot" ? "bot" : ""}`}>
+                <div key={m.id} className={m.direction === "in" ? "bubble in" : `bubble out ${m.sent_by === "bot" || m.sent_by?.startsWith("flow:") ? "bot" : ""}`}>
                   {senderLabel(m) && <div className="sender">{senderLabel(m)}</div>}
                   <div className="text">{m.body ?? `[${m.type ?? "mensagem"}]`}</div>
                   <div className="meta">{numbers.length > 1 && m.business_phone_number_id ? `${numbers.find((n) => n.phone_number_id === m.business_phone_number_id)?.verified_name ?? ""} · ` : ""}{timeLabel(m.sent_at)} {statusIcon(m)}</div>

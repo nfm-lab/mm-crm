@@ -132,7 +132,8 @@ async function handleMessaging(acc: SocialAccount, channel: "instagram" | "messe
   await db.from("social_threads").update(echo
     ? { last_message_at: at, unread: 0 }
     : { last_message_at: at, last_inbound_at: at, unread: (t?.unread ?? 0) + 1 }).eq("id", tid);
-  if (!echo && acc.bot_dm && msg.text) triggerSocialBot({ mode: "social_dm", thread_id: tid, mid: msg.mid });
+  // aciona sempre: Respostas prontas funcionam mesmo com a IA desligada (o bot-reply decide)
+  if (!echo && msg.text) triggerSocialBot({ mode: "social_dm", thread_id: tid, mid: msg.mid });
 }
 
 async function saveComment(row: Record<string, unknown>) {
@@ -165,7 +166,7 @@ export async function handleSocialWebhook(body: any) {
             created_at: iso(entry.time), payload: v,
           });
           if (v.media?.id && !own) await fillMedia(acc, v.media.id).catch(() => {});
-          if (!own && !v.parent_id && v.text && acc.bot_comments && acc.bot_comments !== "off") triggerSocialBot({ mode: "social_comment", comment_id: v.id });
+          if (!own && !v.parent_id && v.text) triggerSocialBot({ mode: "social_comment", comment_id: v.id });
         }
         if (!isIg && ch.field === "feed" && v.item === "comment") {
           if (v.verb === "remove") { await db.from("social_comments").update({ hidden: true }).eq("id", v.comment_id); continue; }
@@ -179,7 +180,7 @@ export async function handleSocialWebhook(body: any) {
             direction: own ? "out" : "in", sent_by: own ? "app" : null, created_at: iso(v.created_time ?? entry.time), payload: v,
           });
           const top = !v.parent_id || v.parent_id === v.post_id;
-          if (!own && top && v.verb === "add" && v.message && acc.bot_comments && acc.bot_comments !== "off") {
+          if (!own && top && v.verb === "add" && v.message) {
             triggerSocialBot({ mode: "social_comment", comment_id: v.comment_id });
           }
         }

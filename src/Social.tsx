@@ -167,7 +167,7 @@ function Direct({ accounts }: { accounts: Account[] }) {
             <div className="messages scroll">
               {msgs.map((m) => (
                 <div key={m.id} className={m.direction === "in" ? "bubble in" : "bubble out"}>
-                  {m.direction === "out" && m.sent_by && <div className="sender">{m.sent_by.startsWith("agent:") ? `👤 ${m.sent_by.slice(6).split("@")[0]}` : m.sent_by === "app" ? "📱 App da Meta" : m.sent_by === "bot" ? "🤖 Bot" : ""}</div>}
+                  {m.direction === "out" && m.sent_by && <div className="sender">{m.sent_by.startsWith("agent:") ? `👤 ${m.sent_by.slice(6).split("@")[0]}` : m.sent_by === "app" ? "📱 App da Meta" : m.sent_by === "bot" ? "🤖 Bot" : m.sent_by.startsWith("flow:") ? `⚡ ${m.sent_by.slice(5)}` : ""}</div>}
                   <div className="text">{m.body}</div>
                   {Array.isArray(m.attachments) && m.attachments.map((a: any, i: number) => a.payload?.url && (
                     a.type === "image" ? <img key={i} className="att-img" src={a.payload.url} alt="" /> : <a key={i} href={a.payload.url} target="_blank" rel="noreferrer" className="small">abrir {a.type}</a>

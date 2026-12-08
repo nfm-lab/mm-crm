@@ -23,7 +23,8 @@ src/                     painel React + Vite (SPA), base "/mm-crm/"
   Crm.tsx                funil (kanban arrastável) / lista, KPIs, filtros, importação de CSV
   Disparos.tsx           campanhas (lista, relatório ao vivo, pausar/retomar/cancelar), nova campanha, modelos
   Numeros.tsx            Embedded Signup (coexistência ou número novo) + gestão dos números
-  TreinarBot.tsx         configurações do bot, base de conhecimento (FAQ/links/arquivos/texto), playground
+  TreinarBot.tsx         configurações do bot, base de conhecimento (FAQ/links/arquivos/texto, com edição), playground
+  Fluxos.tsx             "Respostas prontas" (#fluxos): fluxos por palavra-chave para WhatsApp, Direct/Messenger e comentários
 supabase/functions/      Edge Functions (Deno)
   _shared/wa.ts          db, CORS, crmUser(), tokenFor(), graph(), recordOutbound()
   whatsapp-webhook       recebe tudo da Meta (verify_jwt = false!), valida assinatura HMAC, grava, aciona o bot
@@ -35,6 +36,7 @@ supabase/functions/      Edge Functions (Deno)
   social                 connect (admin, Páginas/Messenger), connect_instagram (admin, login unificado), sync_comments, send_dm, reply_comment, private_reply, hide_comment, mark_read
   calendar               OAuth do Google (verify_jwt = false; GET = retorno do Google), slots, events, book, cancel
   _shared/social.ts      eventos object=instagram|page do webhook (Direct, Messenger, comentários)
+  _shared/flows.ts       motor das Respostas prontas (findFlow, runWhatsappFlow, runDmFlow, runCommentFlow, continuePending)
   _shared/calendar.ts    token Google, freeSlots(), bookSlot() — base para o bot agendar
 supabase/migrations/     histórico do banco (já aplicado no projeto remoto, nesta ordem)
 .github/workflows/pages.yml   build + deploy no GitHub Pages a cada push na main
@@ -90,6 +92,13 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
   (`social_threads.bot_enabled`, botão 🤖 no topo da conversa; handoff pausa sozinho). Modo teste: `bot_settings.social_test_users`
   (@ ou nomes; vazio = todos). Comentário: só os principais, 1 vez (`social_comments.bot_replied`); sem resposta na base fica para a
   equipe. Facebook: resposta pública exige pages_manage_engagement (fora do app) → sempre privada. Também depende de `bot_settings.enabled`.
+- Respostas prontas (`auto_flows`): canal whatsapp|dm|comment, status off|test|on (test = só `bot_settings.social_test_users`,
+  que aceita @, nome ou número), conta opcional (`account_id` = page_id ou phone_number_id), post opcional (`media_id`),
+  palavras-chave (contém a palavra inteira ou mensagem exata; sem acento/caixa/pontuação), passos `[{text, delay, buttons}]`
+  (botões: WhatsApp até 3 interativos, Direct até 13 quick replies; o texto do botão volta como mensagem e casa com outro fluxo).
+  Rodam no `bot-reply` ANTES da IA e mesmo com a IA desligada; o webhook aciona o bot-reply para toda mensagem/comentário com texto.
+  Comentário → público (só Instagram) + 1ª mensagem como resposta privada; o resto fica em `social_threads.pending_flow_id/step`
+  e vai quando a pessoa responder (até 7 dias). Conversa com bot pausado não recebe fluxo (exceto comentários). sent_by = `flow:<nome>`.
 - Instagram/Messenger usam o MESMO webhook (`whatsapp-webhook`, objetos `instagram` e `page`). Resposta só até 24h após a
   última mensagem do cliente; resposta privada a comentário: 1 por comentário, até 7 dias.
 - Coexistência: depois de conectar, chamar a sincronização (`smb_app_state_sync` e `history`) em até 24h.

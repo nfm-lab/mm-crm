@@ -2,12 +2,14 @@
 // Modo "reply": chamado pelo webhook com a service role; responde o cliente no WhatsApp.
 // Modo "social_dm":      chamado pelo webhook; responde Direct do Instagram / Messenger (conta com bot_dm ligado).
 // Modo "social_comment": chamado pelo webhook; responde comentário (público no Instagram, privado no Direct/Messenger).
+// Antes da IA vêm as Respostas prontas (auto_flows, _shared/flows.ts), que funcionam mesmo com a IA desligada.
 // Modo "test":  chamado pelo painel (usuário logado); só devolve a resposta, não envia nada.
 // Secrets: GEMINI_API_KEY, WA_ACCESS_TOKEN
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { graph, recordOutbound, tokenFor } from "../_shared/wa.ts";
 import { accountBy, ensureThread, messagesNode } from "../_shared/social.ts";
+import { continuePending, findFlow, runCommentFlow, runDmFlow, runWhatsappFlow } from "../_shared/flows.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -109,9 +111,16 @@ async function handoff(waId: string, phoneNumberId: string, message: string) {
 }
 
 async function replyToContact(waId: string, phoneNumberId: string) {
+  const { data: contact } = await db.from("wa_contacts").select("*").eq("wa_id", waId).single();
+  // Respostas prontas (palavra-chave) antes da IA
+  if (contact && contact.bot_enabled !== false) {
+    const { data: lastIn } = await db.from("wa_messages").select("body").eq("wa_id", waId).eq("direction", "in")
+      .order("sent_at", { ascending: false }).limit(1);
+    const flow = await findFlow("whatsapp", phoneNumberId, lastIn?.[0]?.body, [waId, contact.customer_name, contact.name]);
+    if (flow) return await runWhatsappFlow(flow, phoneNumberId, waId);
+  }
   const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
   if (!s?.enabled) return { skipped: "bot desligado" };
-  const { data: contact } = await db.from("wa_contacts").select("*").eq("wa_id", waId).single();
   if (!contact?.bot_enabled) return { skipped: "bot desligado para o contato" };
 
   const { data: msgs } = await db.from("wa_messages")
@@ -170,13 +179,24 @@ async function sendSocialDm(acc: any, thread: any, text: string) {
 }
 
 async function replySocialDm(threadId: string, mid?: string) {
-  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
-  if (!s?.enabled) return { skipped: "bot desligado" };
   const { data: t } = await db.from("social_threads").select("*").eq("id", threadId).single();
   if (!t) return { skipped: "conversa não encontrada" };
-  if (!t.bot_enabled) return { skipped: "bot pausado nesta conversa" };
   const acc = await accountBy("page_id", t.page_id);
-  if (!acc?.bot_dm) return { skipped: "bot desligado no Direct desta conta" };
+  if (!acc) return { skipped: "conta desconectada" };
+  if (t.bot_enabled) {
+    // 1) resto de um fluxo de comentário esperando a resposta da pessoa; 2) resposta pronta por palavra-chave
+    const pending = await continuePending(acc, t);
+    if (pending) return pending;
+    if (mid) {
+      const { data: m } = await db.from("social_messages").select("body").eq("id", mid).maybeSingle();
+      const flow = await findFlow("dm", acc.page_id, m?.body, [t.username, t.name]);
+      if (flow) return await runDmFlow(flow, acc, t);
+    }
+  }
+  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
+  if (!s?.enabled) return { skipped: "bot desligado" };
+  if (!t.bot_enabled) return { skipped: "bot pausado nesta conversa" };
+  if (!acc.bot_dm) return { skipped: "bot desligado no Direct desta conta" };
   if (!allowedForTest(s.social_test_users, t.username, t.name)) return { skipped: "fora da lista de teste" };
 
   // espera um pouco: o cliente costuma mandar várias mensagens seguidas; só a última dispara a resposta
@@ -212,18 +232,28 @@ async function replySocialDm(threadId: string, mid?: string) {
 }
 
 async function replySocialComment(commentId: string) {
-  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
-  if (!s?.enabled) return { skipped: "bot desligado" };
   const { data: c } = await db.from("social_comments").select("*").eq("id", commentId).single();
   if (!c || c.direction !== "in" || c.bot_replied || c.replied || c.private_replied || c.hidden) return { skipped: "comentário já tratado" };
   const acc = await accountBy("page_id", c.page_id);
-  const mode = acc?.bot_comments ?? "off";
-  if (!acc || mode === "off") return { skipped: "bot desligado nos comentários desta conta" };
-  if (!allowedForTest(s.social_test_users, c.from_name)) return { skipped: "fora da lista de teste" };
+  if (!acc) return { skipped: "conta desconectada" };
   // marca antes de responder: o webhook pode repetir o evento
-  const { data: claimed } = await db.from("social_comments").update({ bot_replied: true })
-    .eq("id", c.id).eq("bot_replied", false).select("id");
-  if (!claimed?.length) return { skipped: "já em resposta" };
+  const claim = async () => {
+    const { data: claimed } = await db.from("social_comments").update({ bot_replied: true })
+      .eq("id", c.id).eq("bot_replied", false).select("id");
+    return !!claimed?.length;
+  };
+  // Resposta pronta por palavra-chave (ex.: "comente BANANA e receba o PDF no Direct")
+  const flow = c.parent_id ? null : await findFlow("comment", acc.page_id, c.body, [c.from_name], c.media_id);
+  if (flow) {
+    if (!(await claim())) return { skipped: "já em resposta" };
+    return await runCommentFlow(flow, acc, c);
+  }
+  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
+  if (!s?.enabled) return { skipped: "bot desligado" };
+  const mode = acc.bot_comments ?? "off";
+  if (mode === "off") return { skipped: "bot desligado nos comentários desta conta" };
+  if (!allowedForTest(s.social_test_users, c.from_name)) return { skipped: "fora da lista de teste" };
+  if (!(await claim())) return { skipped: "já em resposta" };
 
   const context = c.media_caption ? `(Comentário no post com a legenda: "${String(c.media_caption).slice(0, 400)}")\n` : "";
   const { reply } = await answer([{ role: "user", text: `${context}${c.body ?? ""}` }], mode === "public" ? "comment" : "dm");

@@ -13,9 +13,10 @@ import Contatos from "./Contatos";
 import Agenda from "./Agenda";
 import Social from "./Social";
 import Equipe from "./Equipe";
+import Fluxos from "./Fluxos";
 import "./style.css";
 
-type Page = "dashboard" | "conversas" | "social" | "crm" | "contatos" | "disparos" | "agenda" | "bot" | "numeros" | "equipe";
+type Page = "dashboard" | "conversas" | "social" | "crm" | "contatos" | "disparos" | "agenda" | "bot" | "fluxos" | "numeros" | "equipe";
 const PAGES: { id: Page; label: string; icon: string; adminOnly?: boolean }[] = [
   { id: "dashboard", label: "Dashboard", icon: "📊" },
   { id: "conversas", label: "Chat ao vivo", icon: "💬" },
@@ -24,6 +25,7 @@ const PAGES: { id: Page; label: string; icon: string; adminOnly?: boolean }[] = 
   { id: "contatos", label: "Contatos", icon: "👥" },
   { id: "disparos", label: "Disparos", icon: "📣" },
   { id: "agenda", label: "Agenda", icon: "📅" },
+  { id: "fluxos", label: "Respostas prontas", icon: "⚡" },
   { id: "bot", label: "Treinar bot", icon: "🤖" },
   { id: "numeros", label: "Números", icon: "📱" },
   { id: "equipe", label: "Equipe", icon: "🔑", adminOnly: true },
@@ -99,6 +101,7 @@ function App() {
         {page === "crm" && <Crm />}
         {page === "disparos" && <Disparos />}
         {page === "bot" && <TreinarBot />}
+        {page === "fluxos" && <Fluxos />}
         {page === "numeros" && <Numeros />}
       </main>
     </div>

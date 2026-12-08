@@ -94,6 +94,7 @@ function Knowledge() {
   const [err, setErr] = useState<string | null>(null);
   const [f, setF] = useState({ title: "", question: "", answer: "", url: "", content: "" });
   const fileRef = useRef<HTMLInputElement>(null);
+  const [edit, setEdit] = useState<{ id: string; title: string; question: string; answer: string; url: string; content: string } | null>(null);
 
   async function load() {
     const { data } = await sb.from("kb_sources")
@@ -148,6 +149,38 @@ function Knowledge() {
     setBusy(false);
   }
 
+  function startEdit(s: Source) {
+    setErr(null);
+    setEdit({ id: s.id, title: s.title ?? "", question: s.question ?? "", answer: s.answer ?? "", url: s.url ?? "", content: s.content ?? "" });
+  }
+
+  async function saveEdit(s: Source) {
+    if (!edit) return;
+    setErr(null);
+    let patch: Partial<Source> = {};
+    if (s.kind === "faq") {
+      if (!edit.question.trim() || !edit.answer.trim()) return setErr("Preencha pergunta e resposta.");
+      patch = { question: edit.question.trim(), answer: edit.answer.trim(), title: edit.question.trim().slice(0, 120) };
+    } else if (s.kind === "text") {
+      if (!edit.content.trim()) return setErr("Escreva o texto.");
+      patch = { title: edit.title.trim() || edit.content.trim().slice(0, 60), content: edit.content.trim() };
+    } else if (s.kind === "link") {
+      if (!/^https?:\/\//.test(edit.url.trim())) return setErr("Informe um link começando com https://");
+      patch = { title: edit.title.trim() || edit.url.trim(), url: edit.url.trim() };
+    } else {
+      patch = { title: edit.title.trim() || s.title };
+    }
+    setBusy(true);
+    const { error } = await sb.from("kb_sources").update(patch).eq("id", s.id);
+    if (error) { setErr(error.message); setBusy(false); return; }
+    setEdit(null);
+    // conteúdo mudou: processa de novo para o bot usar a versão nova
+    const changed = s.kind === "faq" ? patch.question !== s.question || patch.answer !== s.answer
+      : s.kind === "text" ? patch.content !== s.content : s.kind === "link" ? patch.url !== s.url : false;
+    if (changed) await ingest(s.id); else await load();
+    setBusy(false);
+  }
+
   async function toggle(s: Source) {
     await sb.from("kb_sources").update({ active: !s.active }).eq("id", s.id);
     load();
@@ -198,17 +231,44 @@ function Knowledge() {
 
       <ul className="sources">
         {list.length === 0 && <li className="muted small">Nada aqui ainda.</li>}
-        {list.map((s) => (
+        {list.map((s) => edit?.id === s.id ? (
+          <li key={s.id} className="editing">
+            <div className="stack tight grow">
+              {s.kind === "faq" && <>
+                <input placeholder="Pergunta" value={edit.question} onChange={(e) => setEdit({ ...edit, question: e.target.value })} />
+                <textarea rows={4} placeholder="Resposta" value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} />
+              </>}
+              {s.kind === "text" && <>
+                <input placeholder="Título" value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} />
+                <textarea rows={12} placeholder="Conteúdo" value={edit.content} onChange={(e) => setEdit({ ...edit, content: e.target.value })} />
+              </>}
+              {s.kind === "link" && <>
+                <input placeholder="https://…" value={edit.url} onChange={(e) => setEdit({ ...edit, url: e.target.value })} />
+                <input placeholder="Nome" value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} />
+              </>}
+              {s.kind === "file" && <>
+                <input placeholder="Nome" value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} />
+                <span className="muted small">Para trocar o arquivo, remova este e envie o novo.</span>
+              </>}
+              <div className="row end">
+                <button type="button" className="btn" onClick={() => setEdit(null)}>Cancelar</button>
+                <button type="button" className="btn primary" disabled={busy} onClick={() => saveEdit(s)}>{busy ? "Salvando…" : "Salvar"}</button>
+              </div>
+            </div>
+          </li>
+        ) : (
           <li key={s.id} className={s.active ? "" : "inactive"}>
             <div className="grow">
               <div className="ellipsis"><b>{s.title}</b></div>
               {s.kind === "faq" && <div className="muted small clamp">{s.answer}</div>}
+              {s.kind === "text" && <div className="muted small clamp">{s.content}</div>}
               {s.kind === "link" && <a className="small" href={s.url ?? "#"} target="_blank" rel="noreferrer">{s.url}</a>}
-              {s.status === "ready" && s.content && s.kind !== "faq" && <div className="muted small">{s.content.length.toLocaleString("pt-BR")} caracteres lidos</div>}
+              {s.status === "ready" && s.content && s.kind !== "faq" && s.kind !== "text" && <div className="muted small">{s.content.length.toLocaleString("pt-BR")} caracteres lidos</div>}
               {s.status === "error" && <div className="error small">{s.error}</div>}
             </div>
             <span className={`badge ${s.status}`}>{STATUS[s.status]}</span>
             <div className="actions">
+              <button className="icon" title="Editar" onClick={() => startEdit(s)}>✏️</button>
               <button className="icon" title={s.active ? "Desativar" : "Ativar"} onClick={() => toggle(s)}>{s.active ? "⏸" : "▶"}</button>
               {s.kind !== "faq" && <button className="icon" title="Processar de novo" onClick={() => ingest(s.id)}>↻</button>}
               <button className="icon" title="Remover" onClick={() => remove(s)}>🗑</button>
