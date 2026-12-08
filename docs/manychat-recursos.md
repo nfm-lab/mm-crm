@@ -9,12 +9,12 @@ Levantamento de 08/12/2026. Legenda: ✅ já temos · 🟢 dá para fazer · �
 | Palavra-chave no Direct / WhatsApp | ✅ | Respostas prontas (contém, exata) |
 | Comentário com palavra-chave em post/reels | ✅ | Resposta pública + Direct privado; filtro por post |
 | Qualquer comentário | ✅ | Opção "Qualquer comentário" |
-| **Resposta a story** (pessoa responde um story) | 🟢 | Chega no webhook como mensagem com `reply_to.story`; dá para gatilho próprio |
-| **Menção em story** (marcou @qualeorolesp) | 🟢 | Chega como anexo `story_mention`; dá para agradecer/mandar cupom automaticamente |
-| **Link com ref** (`ig.me/m/qualeorolesp?ref=promo`) | 🟢 | Webhook `messaging_referrals`; útil em bio, QR code, site e anúncios |
+| **Resposta a story** (pessoa responde um story) | ✅ | Chega no webhook como mensagem com `reply_to.story`; dá para gatilho próprio |
+| **Menção em story** (marcou @qualeorolesp) | ✅ | Chega como anexo `story_mention`; dá para agradecer/mandar cupom automaticamente |
+| **Link com ref** (`ig.me/m/qualeorolesp?ref=promo`) | ✅ | Webhook `messaging_referrals`; útil em bio, QR code, site e anúncios |
 | Clique em anúncio "enviar mensagem" (Instagram/Messenger/WhatsApp) | 🟢 | O `referral` do anúncio já é gravado no WhatsApp; dá para gatilho por anúncio |
 | Comentário em live | 🟡 | Campo `live_comments`; só durante a live |
-| Mensagem padrão (nenhuma palavra casou) | 🟢 | "Resposta padrão" quando a IA está desligada |
+| Mensagem padrão (nenhuma palavra casou) | ✅ | "Resposta padrão", 1x a cada 12 h por conversa |
 | Boas-vindas / Ice breakers (perguntas prontas na 1ª conversa) | 🟢 | API `messenger_profile` (Instagram e Messenger) |
 | Menu fixo do Direct | 🟢 | `persistent_menu` (Messenger e Instagram) |
 | **Novo seguidor** | 🔴 | A API do Instagram não avisa quando alguém segue. Nenhuma ferramenta oficial tem esse gatilho |
@@ -41,7 +41,7 @@ Levantamento de 08/12/2026. Legenda: ✅ já temos · 🟢 dá para fazer · �
 
 | Recurso | Situação | Observação |
 |---|---|---|
-| **Link na bio** | 🟢 | Em construção (tela "Link na bio") |
+| **Link na bio** | ✅ | Tela "Link na bio" (visitas e cliques) |
 | QR code / link de entrada no Direct e WhatsApp | 🟢 | Gera `ig.me` e `wa.me` com ref |
 | Transmissão no WhatsApp (modelos aprovados) | ✅ | Disparos |
 | Transmissão no Instagram/Messenger para todos | 🔴 | Só dentro de 24h da última mensagem da pessoa (regra da Meta) |
