@@ -6,9 +6,15 @@ import { ensureThread, messagesNode, SocialAccount } from "./social.ts";
 export type Step = { text: string; delay?: number; buttons?: string[] };
 export type Flow = {
   id: string; name: string; channel: "whatsapp" | "dm" | "comment"; status: "off" | "test" | "on";
-  account_id: string | null; keywords: string[]; match: "contains" | "exact" | "any"; media_id: string | null;
+  account_id: string | null; keywords: string[]; media_id: string | null;
+  match: "contains" | "exact" | "any" | "story_reply" | "story_mention" | "ref" | "default";
   public_replies: string[]; steps: Step[];
 };
+
+/** O que disparou: mensagem comum, resposta a story, menção no story, link ig.me/m.me com ?ref=, ou nada casou (padrão). */
+export type Trigger = "message" | "story_reply" | "story_mention" | "ref" | "default";
+const SPECIAL = new Set(["story_reply", "story_mention", "ref", "default"]);
+const DEFAULT_COOLDOWN_H = 12;  // resposta padrão: no máximo 1 vez a cada 12 h por conversa
 
 const MAX_DELAY = 30;          // segundos entre mensagens
 const PENDING_DAYS = 7;        // resposta privada a comentário vale por 7 dias
@@ -29,9 +35,21 @@ export function matches(flow: Pick<Flow, "keywords" | "match">, text?: string | 
   });
 }
 
+const hasKeywords = (f: Pick<Flow, "keywords">) => (f.keywords ?? []).some((k) => norm(k));
+
+function fits(f: Flow, trigger: Trigger, text?: string | null, ref?: string | null) {
+  switch (trigger) {
+    case "message": return !SPECIAL.has(f.match) && matches(f, text);
+    case "story_reply": return f.match === "story_reply" && (!hasKeywords(f) || matches({ keywords: f.keywords, match: "contains" }, text));
+    case "story_mention": return f.match === "story_mention";
+    case "ref": return f.match === "ref" && (!hasKeywords(f) || f.keywords.some((k) => norm(k) && norm(k) === norm(ref)));
+    case "default": return f.match === "default";
+  }
+}
+
 /** Lista de teste (bot_settings.social_test_users): @, nomes ou números de WhatsApp. */
-async function isTester(who: (string | null | undefined)[]) {
-  const { data } = await db.from("bot_settings").select("social_test_users").eq("id", 1).single();
+async function isTester(company: string, who: (string | null | undefined)[]) {
+  const { data } = await db.from("bot_settings").select("social_test_users").eq("company_id", company).maybeSingle();
   const list: string[] = data?.social_test_users ?? [];
   return who.some((w) => w && list.some((l) => {
     const d = digits(l);
@@ -40,19 +58,33 @@ async function isTester(who: (string | null | undefined)[]) {
   }));
 }
 
-export async function findFlow(channel: Flow["channel"], accountId: string, text: string | null | undefined,
-  who: (string | null | undefined)[], mediaId?: string | null): Promise<Flow | null> {
-  if (!(text ?? "").trim()) return null;
-  const { data } = await db.from("auto_flows").select("*").eq("channel", channel).neq("status", "off");
+export async function findFlow(company: string, channel: Flow["channel"], accountId: string, text: string | null | undefined,
+  who: (string | null | undefined)[], mediaId?: string | null, trigger: Trigger = "message", ref?: string | null): Promise<Flow | null> {
+  if (trigger === "message" && !(text ?? "").trim()) return null;
+  const { data } = await db.from("auto_flows").select("*").eq("company_id", company).eq("channel", channel).neq("status", "off");
   const flows = ((data ?? []) as Flow[])
-    .filter((f) => (!f.account_id || f.account_id === accountId) && (!f.media_id || f.media_id === mediaId) && matches(f, text))
+    .filter((f) => (!f.account_id || f.account_id === accountId) && (!f.media_id || f.media_id === mediaId) && fits(f, trigger, text, ref))
     // mais específico primeiro: palavra-chave ganha de "qualquer comentário"; post e conta definidos ganham de "qualquer"
     .sort((a, b) => Number(a.match === "any") - Number(b.match === "any") ||
+      Number(hasKeywords(b)) - Number(hasKeywords(a)) ||
       Number(!!b.media_id) - Number(!!a.media_id) || Number(!!b.account_id) - Number(!!a.account_id));
+  let tester: boolean | null = null;
   for (const f of flows) {
-    if (f.status === "on" || await isTester(who)) return f;
+    if (f.status === "on") return f;
+    tester ??= await isTester(company, who);
+    if (tester) return f;
   }
   return null;
+}
+
+/** A resposta padrão já foi enviada nesta conversa nas últimas horas? (evita repetir a cada mensagem) */
+export async function defaultRecentlySent(f: Flow, where: { thread_id?: string; wa_id?: string; company?: string }) {
+  const since = new Date(Date.now() - DEFAULT_COOLDOWN_H * 3600_000).toISOString();
+  const q = where.thread_id
+    ? db.from("social_messages").select("id").eq("thread_id", where.thread_id)
+    : db.from("wa_messages").select("id").eq("company_id", where.company!).eq("wa_id", where.wa_id!);
+  const { data } = await q.eq("sent_by", label(f)).gte("sent_at", since).limit(1);
+  return !!data?.length;
 }
 
 const sleep = (s: number) => new Promise((r) => setTimeout(r, Math.min(Math.max(s, 0), MAX_DELAY) * 1000));

@@ -29,12 +29,49 @@ export async function crmUser(req: Request): Promise<string | null> {
   return data.user?.email ?? "?";
 }
 
-/** O usuário do painel é administrador? (service_role conta como administrador) */
-export async function isAdmin(email: string | null): Promise<boolean> {
+/** Contexto de quem chama: e-mail, empresa selecionada no painel e se é administrador dela.
+ * Chamadas internas (service_role) usam a empresa passada no corpo (company_id) ou a padrão. */
+export type Ctx = { email: string; company: string; admin: boolean };
+export async function crmCtx(req: Request, bodyCompany?: string | null): Promise<Ctx | null> {
+  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  if (token === SERVICE_KEY) return { email: "service", company: bodyCompany || await defaultCompany(), admin: true };
+  const user = createClient(SB_URL, ANON_KEY, { global: { headers: { Authorization: `Bearer ${token}` } } });
+  const { data } = await user.rpc("crm_me");
+  const me = Array.isArray(data) ? data[0] : data;
+  if (!me?.email || !me.company_id) return null;
+  return { email: me.email, company: me.company_id, admin: me.role === "admin" || !!me.is_owner };
+}
+
+/** O usuário do painel é administrador da empresa selecionada? (service_role conta como administrador) */
+export async function isAdmin(email: string | null, req?: Request): Promise<boolean> {
   if (!email) return false;
   if (email === "service") return true;
-  const { data } = await db.from("crm_users").select("email, role");
-  return !!data?.some((u) => u.email.toLowerCase() === email.toLowerCase() && u.role === "admin");
+  if (req) return !!(await crmCtx(req))?.admin;
+  const { data } = await db.from("crm_users").select("email, role, is_owner");
+  return !!data?.some((u) => u.email.toLowerCase() === email.toLowerCase() && (u.role === "admin" || u.is_owner));
+}
+
+let defCompany: string | null = null;
+/** Empresa padrão (a primeira, criada na migração para multiempresas). */
+export async function defaultCompany(): Promise<string> {
+  if (!defCompany) {
+    const { data } = await db.from("internal_settings").select("value").eq("key", "default_company").single();
+    defCompany = data?.value as string;
+  }
+  return defCompany!;
+}
+
+const numCompany = new Map<string, string>();
+/** Empresa dona de um número de WhatsApp (phone_number_id); sem número, a empresa padrão. */
+export async function companyOfNumber(phoneNumberId?: string | null): Promise<string> {
+  if (!phoneNumberId) return defaultCompany();
+  if (!numCompany.has(phoneNumberId)) {
+    const { data } = await db.from("wa_business_numbers").select("company_id").eq("phone_number_id", phoneNumberId).maybeSingle();
+    if (!data?.company_id) return defaultCompany();
+    numCompany.set(phoneNumberId, data.company_id);
+  }
+  return numCompany.get(phoneNumberId)!;
 }
 
 /** Token da Meta para um número: o salvo na conexão ou o token geral do app. */
@@ -70,8 +107,9 @@ export async function recordOutbound(row: {
   business_phone_number_id: string; sent_by: string | null; status?: string;
 }) {
   const now = new Date().toISOString();
-  await db.from("wa_contacts").upsert({ wa_id: row.wa_id, last_message_at: now, updated_at: now }, { onConflict: "wa_id" });
-  const full = { ...row, direction: "out", source: "cloud_api", sent_at: now };
+  const company_id = await companyOfNumber(row.business_phone_number_id);
+  await db.from("wa_contacts").upsert({ company_id, wa_id: row.wa_id, last_message_at: now, updated_at: now }, { onConflict: "company_id,wa_id" });
+  const full = { ...row, company_id, direction: "out", source: "cloud_api", sent_at: now };
   const { data } = await db.from("wa_messages")
     .upsert({ ...full, status: row.status ?? "accepted" }, { onConflict: "id", ignoreDuplicates: true }).select("id");
   if (!data?.length) {

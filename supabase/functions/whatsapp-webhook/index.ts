@@ -4,6 +4,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { handleSocialWebhook, socialBotQueue } from "../_shared/social.ts";
+import { companyOfNumber } from "../_shared/wa.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -58,11 +59,13 @@ async function validSignature(raw: string, header: string | null) {
   return hex === header.slice(7);
 }
 
+// Empresa dona do número que recebeu o evento (multiempresas)
+let cid = "";
 async function upsertContact(wa_id: string, extra: Record<string, unknown> = {}) {
   if (!wa_id) return;
   await supabase.from("wa_contacts").upsert(
-    { wa_id, updated_at: new Date().toISOString(), ...extra },
-    { onConflict: "wa_id" },
+    { company_id: cid, wa_id, updated_at: new Date().toISOString(), ...extra },
+    { onConflict: "company_id,wa_id" },
   );
 }
 
@@ -72,7 +75,7 @@ async function saveMessage(row: {
 }) {
   await upsertContact(row.wa_id, { last_message_at: ts(row.m.timestamp) });
   await supabase.from("wa_messages").upsert({
-    id: row.id, wa_id: row.wa_id, direction: row.direction, source: row.source,
+    id: row.id, company_id: cid, wa_id: row.wa_id, direction: row.direction, source: row.source,
     type: row.m.type, body: textOf(row.m), status: row.status ?? null,
     payload: row.m, sent_at: ts(row.m.timestamp),
     business_phone_number_id: row.bpn ?? null,
@@ -82,6 +85,7 @@ async function saveMessage(row: {
 async function handleChange(field: string, value: any) {
   const business = digits(value?.metadata?.display_phone_number);
   const bpn: string | undefined = value?.metadata?.phone_number_id;
+  cid = await companyOfNumber(bpn);
 
   if (field === "messages") {
     const names: Record<string, string> = {};
@@ -92,15 +96,15 @@ async function handleChange(field: string, value: any) {
       await saveMessage({ id: m.id, wa_id, direction: "in", source: "cloud_api", m, bpn });
       const said = (textOf(m) ?? "").trim();
       if (OPT_OUT.test(said)) {
-        await supabase.from("wa_contacts").update({ opted_out: true, opted_out_at: new Date().toISOString(), marketing_opt_in: false }).eq("wa_id", wa_id);
+        await supabase.from("wa_contacts").update({ opted_out: true, opted_out_at: new Date().toISOString(), marketing_opt_in: false }).eq("company_id", cid).eq("wa_id", wa_id);
         continue; // não aciona o bot para pedido de descadastro
       }
       if (OPT_IN.test(said)) {
-        await supabase.from("wa_contacts").update({ opted_out: false, marketing_opt_in: true, opt_in_at: new Date().toISOString(), opt_in_source: "whatsapp" }).eq("wa_id", wa_id);
+        await supabase.from("wa_contacts").update({ opted_out: false, marketing_opt_in: true, opt_in_at: new Date().toISOString(), opt_in_source: "whatsapp" }).eq("company_id", cid).eq("wa_id", wa_id);
       }
       // Origem do contato: anúncio de clique para WhatsApp (referral) ou conversa direta
       if (m.referral) {
-        await supabase.from("wa_contacts").update({ source: `anuncio:${m.referral.source_id ?? m.referral.headline ?? "ctwa"}` }).eq("wa_id", wa_id).is("source", null);
+        await supabase.from("wa_contacts").update({ source: `anuncio:${m.referral.source_id ?? m.referral.headline ?? "ctwa"}` }).eq("company_id", cid).eq("wa_id", wa_id).is("source", null);
       }
       if (BOT_TYPES.has(m.type)) triggerBot(wa_id, bpn);
     }
@@ -113,7 +117,7 @@ async function handleChange(field: string, value: any) {
         const wa_id = digits(s.recipient_id);
         await upsertContact(wa_id);
         await supabase.from("wa_messages").upsert({
-          id: s.id, wa_id, direction: "out", source: "cloud_api",
+          id: s.id, company_id: cid, wa_id, direction: "out", source: "cloud_api",
           status: s.status, error: s.errors ?? null, payload: {},
           sent_at: ts(s.timestamp), business_phone_number_id: bpn ?? null,
         }, { onConflict: "id", ignoreDuplicates: true });

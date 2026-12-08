@@ -11,8 +11,8 @@ export type SchedulingSettings = {
 };
 
 /** Access token válido (renova com o refresh token quando faltar menos de 1 min). */
-export async function googleToken(): Promise<{ token: string; calendarId: string }> {
-  const { data: c } = await db.from("calendar_connections").select("*").eq("provider", "google").maybeSingle();
+export async function googleToken(company: string): Promise<{ token: string; calendarId: string }> {
+  const { data: c } = await db.from("calendar_connections").select("*").eq("company_id", company).eq("provider", "google").maybeSingle();
   if (!c) throw new Error("Google Agenda não conectado.");
   if (c.access_token && c.token_expires_at && new Date(c.token_expires_at).getTime() - Date.now() > 60_000) {
     return { token: c.access_token, calendarId: c.calendar_id ?? "primary" };
@@ -26,7 +26,7 @@ export async function googleToken(): Promise<{ token: string; calendarId: string
   if (!r.access_token) throw new Error(`Google recusou renovar o acesso (${r.error ?? "erro"}). Conecte a agenda de novo.`);
   await db.from("calendar_connections").update({
     access_token: r.access_token, token_expires_at: new Date(Date.now() + (r.expires_in ?? 3600) * 1000).toISOString(),
-  }).eq("provider", "google");
+  }).eq("company_id", company).eq("provider", "google");
   return { token: r.access_token, calendarId: c.calendar_id ?? "primary" };
 }
 
@@ -42,8 +42,8 @@ export async function gcal(path: string, token: string, init: { method?: string;
   return out;
 }
 
-export async function schedulingSettings(): Promise<SchedulingSettings> {
-  const { data } = await db.from("scheduling_settings").select("*").eq("id", 1).single();
+export async function schedulingSettings(company: string): Promise<SchedulingSettings> {
+  const { data } = await db.from("scheduling_settings").select("*").eq("company_id", company).single();
   return data as SchedulingSettings;
 }
 
@@ -65,9 +65,9 @@ function localDay(ms: number, tz: string) {
 }
 
 /** Horários livres segundo as regras de disponibilidade e os compromissos da agenda. */
-export async function freeSlots(days?: number, limit = 300) {
-  const s = await schedulingSettings();
-  const { token, calendarId } = await googleToken();
+export async function freeSlots(company: string, days?: number, limit = 300) {
+  const s = await schedulingSettings(company);
+  const { token, calendarId } = await googleToken(company);
   const tz = s.timezone;
   const from = Date.now() + s.min_notice_hours * 3600_000;
   const to = Date.now() + Math.min(days ?? s.max_days_ahead, s.max_days_ahead) * 86400_000;
@@ -95,14 +95,14 @@ export async function freeSlots(days?: number, limit = 300) {
 }
 
 /** Cria o evento na agenda e registra em appointments. */
-export async function bookSlot(input: { start: string; minutes?: number; wa_id?: string | null; title?: string; notes?: string; by: string }) {
-  const s = await schedulingSettings();
-  const { token, calendarId } = await googleToken();
+export async function bookSlot(company: string, input: { start: string; minutes?: number; wa_id?: string | null; title?: string; notes?: string; by: string }) {
+  const s = await schedulingSettings(company);
+  const { token, calendarId } = await googleToken(company);
   const start = new Date(input.start);
   const end = new Date(start.getTime() + (input.minutes ?? s.slot_minutes) * 60_000);
   let nome = "cliente", phone = "";
   if (input.wa_id) {
-    const { data: c } = await db.from("wa_contacts").select("customer_name, saved_name, name, wa_id").eq("wa_id", input.wa_id).maybeSingle();
+    const { data: c } = await db.from("wa_contacts").select("customer_name, saved_name, name, wa_id").eq("company_id", company).eq("wa_id", input.wa_id).maybeSingle();
     nome = c?.customer_name || c?.saved_name || c?.name || input.wa_id;
     phone = `+${input.wa_id}`;
   }
@@ -117,7 +117,7 @@ export async function bookSlot(input: { start: string; minutes?: number; wa_id?:
     },
   });
   const { data } = await db.from("appointments").insert({
-    wa_id: input.wa_id ?? null, title, start_at: start.toISOString(), end_at: end.toISOString(),
+    company_id: company, wa_id: input.wa_id ?? null, title, start_at: start.toISOString(), end_at: end.toISOString(),
     google_event_id: ev.id, created_by: input.by,
   }).select("*").single();
   return data;

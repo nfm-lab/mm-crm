@@ -4,10 +4,10 @@
 // Secret: GEMINI_API_KEY (para ler PDFs e imagens)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { crmCtx } from "../_shared/wa.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY") ?? "";
 const db = createClient(SB_URL, SERVICE_KEY);
 
@@ -59,9 +59,10 @@ function chunk(text: string, size = 1200, overlap = 150): string[] {
   return out;
 }
 
+let company = "";
 async function geminiExtract(bytes: Uint8Array, mime: string): Promise<string> {
   if (!GEMINI_KEY) throw new Error("GEMINI_API_KEY não configurada");
-  const { data: s } = await db.from("bot_settings").select("model").eq("id", 1).single();
+  const { data: s } = await db.from("bot_settings").select("model").eq("company_id", company).maybeSingle();
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${s?.model || "gemini-flash-latest"}:generateContent`,
     {
@@ -115,17 +116,13 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "use POST" }, 405);
 
-  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (token !== SERVICE_KEY) {
-    const user = createClient(SB_URL, ANON_KEY, { global: { headers: { Authorization: `Bearer ${token}` } } });
-    const { data: ok } = await user.rpc("is_crm_user");
-    if (!ok) return json({ error: "não autorizado" }, 401);
-  }
-
   const { source_id } = await req.json().catch(() => ({}));
+  const ctx = await crmCtx(req);
+  if (!ctx) return json({ error: "não autorizado" }, 401);
   if (!source_id) return json({ error: "source_id obrigatório" }, 400);
   const { data: src } = await db.from("kb_sources").select("*").eq("id", source_id).single();
-  if (!src) return json({ error: "fonte não encontrada" }, 404);
+  if (!src || (ctx.email !== "service" && src.company_id !== ctx.company)) return json({ error: "fonte não encontrada" }, 404);
+  company = src.company_id;
 
   await db.from("kb_sources").update({ status: "processing", error: null }).eq("id", source_id);
   try {
@@ -134,7 +131,7 @@ Deno.serve(async (req) => {
     if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS);
     const pieces = chunk(text);
     await db.from("kb_chunks").delete().eq("source_id", source_id);
-    const { error } = await db.from("kb_chunks").insert(pieces.map((content) => ({ source_id, content })));
+    const { error } = await db.from("kb_chunks").insert(pieces.map((content) => ({ source_id, content, company_id: src.company_id })));
     if (error) throw new Error(error.message);
     await db.from("kb_sources").update({
       status: "ready", content: text, updated_at: new Date().toISOString(),

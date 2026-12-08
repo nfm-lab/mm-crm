@@ -7,9 +7,9 @@
 // Secrets: GEMINI_API_KEY, WA_ACCESS_TOKEN
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { graph, recordOutbound, tokenFor } from "../_shared/wa.ts";
+import { companyOfNumber, crmCtx, graph, recordOutbound, tokenFor } from "../_shared/wa.ts";
 import { accountBy, ensureThread, messagesNode } from "../_shared/social.ts";
-import { continuePending, findFlow, runCommentFlow, runDmFlow, runWhatsappFlow } from "../_shared/flows.ts";
+import { continuePending, defaultRecentlySent, findFlow, runCommentFlow, runDmFlow, runWhatsappFlow, Trigger } from "../_shared/flows.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -33,9 +33,9 @@ const isHuman = (m: { direction: string; sent_by?: string | null; status?: strin
 
 type Turn = { role: "user" | "model"; text: string };
 
-async function knowledge(query: string): Promise<{ text: string; titles: string[] }> {
+async function knowledge(company: string, query: string): Promise<{ text: string; titles: string[] }> {
   const { data: sources } = await db.from("kb_sources")
-    .select("title, content").eq("active", true).eq("status", "ready");
+    .select("title, content").eq("company_id", company).eq("active", true).eq("status", "ready");
   const all = (sources ?? []).filter((s) => s.content);
   const total = all.reduce((n, s) => n + s.content.length, 0);
   if (total <= KB_FULL_LIMIT) {
@@ -44,7 +44,7 @@ async function knowledge(query: string): Promise<{ text: string; titles: string[
       titles: all.map((s) => s.title),
     };
   }
-  const { data: hits } = await db.rpc("kb_search", { q: query, k: 8 });
+  const { data: hits } = await db.rpc("kb_search", { q: query, k: 8, p_company: company });
   const rows = (hits ?? []) as { content: string; title: string }[];
   return {
     text: rows.map((r) => `### ${r.title}\n${r.content}`).join("\n\n"),
@@ -117,10 +117,14 @@ BASE DE CONHECIMENTO:
 ${kb || "(vazia)"}`;
 }
 
-async function answer(turns: Turn[], channel: Channel = "whatsapp") {
-  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
+const settingsOf = async (company: string) =>
+  (await db.from("bot_settings").select("*").eq("company_id", company).maybeSingle()).data;
+
+async function answer(company: string, turns: Turn[], channel: Channel = "whatsapp") {
+  const s = await settingsOf(company);
+  if (!s) throw new Error("Empresa sem configuração do bot");
   const lastUser = [...turns].reverse().find((t) => t.role === "user")?.text ?? "";
-  const kb = await knowledge(lastUser);
+  const kb = await knowledge(company, lastUser);
   const reply = await gemini(s.model || "gemini-flash-latest", systemPrompt(s.instructions, kb.text, channel), turns);
   return { settings: s, reply, sources: kb.titles };
 }
@@ -132,29 +136,38 @@ async function sendText(phoneNumberId: string, to: string, text: string) {
     business_phone_number_id: phoneNumberId, sent_by: "bot" });
 }
 
-async function handoff(waId: string, phoneNumberId: string, message: string) {
+async function handoff(company: string, waId: string, phoneNumberId: string, message: string) {
   if (message) await sendText(phoneNumberId, waId, message);
-  const { data: c } = await db.from("wa_contacts").select("tags").eq("wa_id", waId).single();
+  const { data: c } = await db.from("wa_contacts").select("tags").eq("company_id", company).eq("wa_id", waId).single();
   const tags = Array.from(new Set([...(c?.tags ?? []), "humano"]));
-  await db.from("wa_contacts").update({ bot_enabled: false, tags }).eq("wa_id", waId);
+  await db.from("wa_contacts").update({ bot_enabled: false, tags }).eq("company_id", company).eq("wa_id", waId);
 }
 
 async function replyToContact(waId: string, phoneNumberId: string) {
-  const { data: contact } = await db.from("wa_contacts").select("*").eq("wa_id", waId).single();
+  const company = await companyOfNumber(phoneNumberId);
+  const { data: contact } = await db.from("wa_contacts").select("*").eq("company_id", company).eq("wa_id", waId).single();
+  const who = [waId, contact?.customer_name, contact?.name];
   // Respostas prontas (palavra-chave) antes da IA
   if (contact && contact.bot_enabled !== false) {
-    const { data: lastIn } = await db.from("wa_messages").select("body").eq("wa_id", waId).eq("direction", "in")
+    const { data: lastIn } = await db.from("wa_messages").select("body").eq("company_id", company).eq("wa_id", waId).eq("direction", "in")
       .order("sent_at", { ascending: false }).limit(1);
-    const flow = await findFlow("whatsapp", phoneNumberId, lastIn?.[0]?.body, [waId, contact.customer_name, contact.name]);
+    const flow = await findFlow(company, "whatsapp", phoneNumberId, lastIn?.[0]?.body, who);
     if (flow) return await runWhatsappFlow(flow, phoneNumberId, waId);
   }
-  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
-  if (!s?.enabled) return { skipped: "bot desligado" };
+  // Nenhuma palavra-chave e a IA não vai responder: Resposta padrão (se houver), no máximo 1 vez a cada 12 h
+  const fallback = async (why: string) => {
+    if (contact?.bot_enabled === false) return { skipped: why };
+    const flow = await findFlow(company, "whatsapp", phoneNumberId, null, who, null, "default");
+    if (!flow || await defaultRecentlySent(flow, { company, wa_id: waId })) return { skipped: why };
+    return await runWhatsappFlow(flow, phoneNumberId, waId);
+  };
+  const s = await settingsOf(company);
+  if (!s?.enabled) return await fallback("bot desligado");
   if (!contact?.bot_enabled) return { skipped: "bot desligado para o contato" };
 
   const { data: msgs } = await db.from("wa_messages")
     .select("direction, source, body, sent_by, sent_at, type, status")
-    .eq("wa_id", waId).order("sent_at", { ascending: false }).limit(14);
+    .eq("company_id", company).eq("wa_id", waId).order("sent_at", { ascending: false }).limit(14);
   const recent = (msgs ?? []).reverse();
   const last = recent[recent.length - 1];
   if (!last || last.direction !== "in") return { skipped: "última mensagem não é do cliente" };
@@ -168,7 +181,7 @@ async function replyToContact(waId: string, phoneNumberId: string) {
 
   const text = (last.body ?? "").toLowerCase();
   if ((s.handoff_keywords ?? []).some((k: string) => k && text.includes(k.toLowerCase()))) {
-    await handoff(waId, phoneNumberId, s.handoff_message);
+    await handoff(company, waId, phoneNumberId, s.handoff_message);
     return { handoff: true, reason: "palavra-chave" };
   }
 
@@ -177,9 +190,9 @@ async function replyToContact(waId: string, phoneNumberId: string) {
   // Gemini exige que a conversa comece pelo usuário
   while (turns.length && turns[0].role !== "user") turns.shift();
 
-  const { reply } = await answer(turns);
+  const { reply } = await answer(company, turns);
   if (!reply || reply.includes(HANDOFF)) {
-    await handoff(waId, phoneNumberId, s.handoff_message);
+    await handoff(company, waId, phoneNumberId, s.handoff_message);
     return { handoff: true, reason: "sem resposta na base" };
   }
   await sendText(phoneNumberId, waId, reply);
@@ -207,26 +220,41 @@ async function sendSocialDm(acc: any, thread: any, text: string) {
   await db.from("social_threads").update({ last_message_at: now, unread: 0 }).eq("id", thread.id);
 }
 
-async function replySocialDm(threadId: string, mid?: string) {
+async function replySocialDm(threadId: string, mid?: string, trigger: Trigger = "message", ref?: string | null) {
   const { data: t } = await db.from("social_threads").select("*").eq("id", threadId).single();
   if (!t) return { skipped: "conversa não encontrada" };
   const acc = await accountBy("page_id", t.page_id);
   if (!acc) return { skipped: "conta desconectada" };
+  const company = acc.company_id;
+  const who = [t.username, t.name];
+  let body: string | null = null;
+  if (mid) body = (await db.from("social_messages").select("body").eq("id", mid).maybeSingle()).data?.body ?? null;
   if (t.bot_enabled) {
-    // 1) resto de um fluxo de comentário esperando a resposta da pessoa; 2) resposta pronta por palavra-chave
+    // 1) link ig.me/m.me com ref; 2) story (resposta/menção); 3) resto de um fluxo de comentário; 4) palavra-chave
+    if (trigger !== "message") {
+      const flow = await findFlow(company, "dm", acc.page_id, body, who, null, trigger, ref);
+      if (flow) return await runDmFlow(flow, acc, t);
+      if (trigger === "ref" && !mid) return { skipped: `nenhum fluxo para o ref ${ref}` };
+    }
     const pending = await continuePending(acc, t);
     if (pending) return pending;
-    if (mid) {
-      const { data: m } = await db.from("social_messages").select("body").eq("id", mid).maybeSingle();
-      const flow = await findFlow("dm", acc.page_id, m?.body, [t.username, t.name]);
+    if (body) {
+      const flow = await findFlow(company, "dm", acc.page_id, body, who);
       if (flow) return await runDmFlow(flow, acc, t);
     }
   }
-  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
-  if (!s?.enabled) return { skipped: "bot desligado" };
+  // Nenhum fluxo casou e a IA não vai responder: Resposta padrão (se houver), no máximo 1 vez a cada 12 h
+  const fallback = async (why: string) => {
+    if (!t.bot_enabled || !mid) return { skipped: why };
+    const flow = await findFlow(company, "dm", acc.page_id, body, who, null, "default");
+    if (!flow || await defaultRecentlySent(flow, { thread_id: t.id })) return { skipped: why };
+    return await runDmFlow(flow, acc, t);
+  };
+  const s = await settingsOf(company);
+  if (!s?.enabled) return await fallback("bot desligado");
   if (!t.bot_enabled) return { skipped: "bot pausado nesta conversa" };
-  if (!acc.bot_dm) return { skipped: "bot desligado no Direct desta conta" };
-  if (!allowedForTest(s.social_test_users, t.username, t.name)) return { skipped: "fora da lista de teste" };
+  if (!acc.bot_dm) return await fallback("bot desligado no Direct desta conta");
+  if (!allowedForTest(s.social_test_users, t.username, t.name)) return await fallback("fora da lista de teste");
 
   // espera um pouco: o cliente costuma mandar várias mensagens seguidas; só a última dispara a resposta
   await new Promise((r) => setTimeout(r, 4000));
@@ -253,8 +281,8 @@ async function replySocialDm(threadId: string, mid?: string) {
   const turns: Turn[] = recent.filter((m) => m.body && !/^\[[^\]]+\]$/.test(m.body))
     .map((m) => ({ role: m.direction === "in" ? "user" : "model", text: m.body }));
   while (turns.length && turns[0].role !== "user") turns.shift();
-  if (!turns.length) return { skipped: "sem texto" };
-  const { reply } = await answer(turns, "dm");
+  if (!turns.length) return await fallback("sem texto");
+  const { reply } = await answer(company, turns, "dm");
   if (!reply || reply.includes(HANDOFF)) return await handoffSocial("sem resposta na base");
   await sendSocialDm(acc, t, reply);
   return { replied: true };
@@ -272,12 +300,12 @@ async function replySocialComment(commentId: string) {
     return !!claimed?.length;
   };
   // Resposta pronta por palavra-chave (ex.: "comente BANANA e receba o PDF no Direct")
-  const flow = c.parent_id ? null : await findFlow("comment", acc.page_id, c.body, [c.from_name], c.media_id);
+  const flow = c.parent_id ? null : await findFlow(acc.company_id, "comment", acc.page_id, c.body, [c.from_name], c.media_id);
   if (flow) {
     if (!(await claim())) return { skipped: "já em resposta" };
     return await runCommentFlow(flow, acc, c);
   }
-  const { data: s } = await db.from("bot_settings").select("*").eq("id", 1).single();
+  const s = await settingsOf(acc.company_id);
   if (!s?.enabled) return { skipped: "bot desligado" };
   const mode = acc.bot_comments ?? "off";
   if (mode === "off") return { skipped: "bot desligado nos comentários desta conta" };
@@ -285,7 +313,7 @@ async function replySocialComment(commentId: string) {
   if (!(await claim())) return { skipped: "já em resposta" };
 
   const context = c.media_caption ? `(Comentário no post com a legenda: "${String(c.media_caption).slice(0, 400)}")\n` : "";
-  const { reply } = await answer([{ role: "user", text: `${context}${c.body ?? ""}` }], mode === "public" ? "comment" : "dm");
+  const { reply } = await answer(acc.company_id, [{ role: "user", text: `${context}${c.body ?? ""}` }], mode === "public" ? "comment" : "dm");
   if (!reply || reply.includes(HANDOFF)) return { skipped: "sem resposta na base (fica para a equipe)" };
 
   const now = new Date().toISOString();
@@ -325,15 +353,14 @@ Deno.serve(async (req) => {
     }
     if (input.mode === "social_dm" || input.mode === "social_comment") {
       if (token !== SERVICE_KEY) return json({ error: "não autorizado" }, 401);
-      return json(input.mode === "social_dm" ? await replySocialDm(input.thread_id, input.mid) : await replySocialComment(input.comment_id));
+      return json(input.mode === "social_dm" ? await replySocialDm(input.thread_id, input.mid, input.trigger ?? "message", input.ref) : await replySocialComment(input.comment_id));
     }
     if (input.mode === "test") {
-      const user = createClient(SB_URL, ANON_KEY, { global: { headers: { Authorization: `Bearer ${token}` } } });
-      const { data: ok } = await user.rpc("is_crm_user");
-      if (!ok) return json({ error: "não autorizado" }, 401);
+      const ctx = await crmCtx(req, input.company_id);
+      if (!ctx) return json({ error: "não autorizado" }, 401);
       const turns: Turn[] = (input.messages ?? []).filter((m: any) => m.text)
         .map((m: any) => ({ role: m.role === "bot" ? "model" : "user", text: m.text }));
-      const { reply, sources } = await answer(turns);
+      const { reply, sources } = await answer(ctx.company, turns);
       return json({ reply, handoff: reply.includes(HANDOFF), sources });
     }
     return json({ error: "mode deve ser 'reply' ou 'test'" }, 400);

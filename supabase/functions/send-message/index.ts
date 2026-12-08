@@ -2,30 +2,34 @@
 // Corpo (texto):  { "to": "5511999999999", "text": "Olá!", "phone_number_id"?: "..." }
 // Corpo (modelo): { "to": "...", "template": { "name": "promo", "language": "pt_BR", "components": [...] } }
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { CORS, crmUser, db, digits, graph, json, recordOutbound, tokenFor } from "../_shared/wa.ts";
+import { CORS, crmCtx, db, digits, graph, json, recordOutbound, tokenFor } from "../_shared/wa.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "use POST" }, 405);
-  const user = await crmUser(req);
-  if (!user) return json({ error: "não autorizado" }, 401);
-  const sentBy = user === "service" ? null : `agent:${user}`;
-
   const input = await req.json().catch(() => null);
   if (!input) return json({ error: "JSON inválido" }, 400);
+  const ctx = await crmCtx(req, input.company_id);
+  if (!ctx) return json({ error: "não autorizado" }, 401);
+  const sentBy = ctx.email === "service" ? null : `agent:${ctx.email}`;
   const to = digits(input.to);
   if (!to) return json({ error: "campo 'to' obrigatório" }, 400);
   if (!input.text && !input.template) return json({ error: "envie 'text' ou 'template'" }, 400);
 
   // Número da empresa: o informado, o da última conversa com o contato, ou o primeiro ativo
   let phoneNumberId: string | undefined = input.phone_number_id;
+  if (phoneNumberId) {
+    const { data: own } = await db.from("wa_business_numbers").select("phone_number_id")
+      .eq("phone_number_id", phoneNumberId).eq("company_id", ctx.company).maybeSingle();
+    if (!own) return json({ error: "número não pertence a esta empresa" }, 403);
+  }
   if (!phoneNumberId) {
     const { data: last } = await db.from("wa_messages").select("business_phone_number_id")
-      .eq("wa_id", to).not("business_phone_number_id", "is", null).order("sent_at", { ascending: false }).limit(1);
+      .eq("company_id", ctx.company).eq("wa_id", to).not("business_phone_number_id", "is", null).order("sent_at", { ascending: false }).limit(1);
     phoneNumberId = last?.[0]?.business_phone_number_id;
   }
   if (!phoneNumberId) {
-    const { data } = await db.from("wa_business_numbers").select("phone_number_id").eq("active", true).order("created_at").limit(1);
+    const { data } = await db.from("wa_business_numbers").select("phone_number_id").eq("company_id", ctx.company).eq("active", true).order("created_at").limit(1);
     phoneNumberId = data?.[0]?.phone_number_id;
   }
   if (!phoneNumberId) return json({ error: "nenhum número da empresa ativo" }, 400);

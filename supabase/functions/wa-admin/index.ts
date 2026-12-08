@@ -6,7 +6,7 @@
 //  - create_template: envia um modelo novo para aprovação
 //  - coexistence_sync: dispara de novo a sincronização de contatos/histórico (até 24h após conectar)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { crmUser, db, graph, GRAPH, json, CORS, tokenFor } from "../_shared/wa.ts";
+import { crmCtx, db, graph, GRAPH, json, CORS, tokenFor } from "../_shared/wa.ts";
 
 const APP_ID = Deno.env.get("WA_APP_ID") ?? "1476178584703008";
 const APP_SECRET = Deno.env.get("WA_APP_SECRET") ?? "";
@@ -54,8 +54,8 @@ async function coexistenceSync(phoneNumberId: string, token: string) {
   return results;
 }
 
-async function syncTemplates() {
-  const { data: nums } = await db.from("wa_business_numbers").select("waba_id").eq("active", true);
+async function syncTemplates(company: string) {
+  const { data: nums } = await db.from("wa_business_numbers").select("waba_id").eq("company_id", company).eq("active", true);
   const wabas = [...new Set((nums ?? []).map((n) => n.waba_id))];
   let count = 0;
   for (const waba of wabas) {
@@ -64,7 +64,7 @@ async function syncTemplates() {
     while (url) {
       const page = await graph(url, token);
       const rows = (page.data ?? []).map((t: any) => ({
-        id: t.id, waba_id: waba, name: t.name, language: t.language, category: t.category,
+        id: t.id, company_id: company, waba_id: waba, name: t.name, language: t.language, category: t.category,
         status: t.status, components: t.components, quality: t.quality_score?.score ?? null,
         updated_at: new Date().toISOString(),
       }));
@@ -101,9 +101,18 @@ function buildComponents(t: any) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "use POST" }, 405);
-  const user = await crmUser(req);
-  if (!user) return json({ error: "não autorizado" }, 401);
   const input = await req.json().catch(() => ({}));
+  const ctx = await crmCtx(req, input.company_id);
+  if (!ctx) return json({ error: "não autorizado" }, 401);
+  const { company } = ctx;
+  // número/conta precisa ser da empresa selecionada
+  const ownNumber = async (id?: string) => !!id && !!(await db.from("wa_business_numbers").select("phone_number_id")
+    .eq("phone_number_id", id).eq("company_id", company).maybeSingle()).data;
+  const ownWaba = async (id?: string) => !!id && !!(await db.from("wa_business_numbers").select("waba_id")
+    .eq("waba_id", id).eq("company_id", company).limit(1).maybeSingle()).data;
+  const denied = () => json({ error: "Número não pertence a esta empresa." }, 403);
+  if (["register_number", "refresh_number", "coexistence_sync", "set_active"].includes(input.action) && !(await ownNumber(input.phone_number_id))) return denied();
+  if (input.action === "create_template" && !(await ownWaba(input.template?.waba_id))) return denied();
 
   try {
     switch (input.action) {
@@ -121,8 +130,10 @@ Deno.serve(async (req) => {
         if (!phoneId) return json({ ok: true, warning: "conta conectada sem número", waba_id });
         const info = await graph(`${phoneId}?fields=is_on_biz_app,platform_type,status,display_phone_number,verified_name`, token);
         const coexist = !!info.is_on_biz_app;
+        const { data: prev } = await db.from("wa_business_numbers").select("company_id").eq("phone_number_id", phoneId).maybeSingle();
+        if (prev && prev.company_id !== company) return json({ error: "Este número já está ligado a outra empresa do CRM." }, 409);
         await db.from("wa_business_numbers").upsert({
-          phone_number_id: phoneId, waba_id, business_id: business_id ?? null, access_token: token,
+          company_id: company, phone_number_id: phoneId, waba_id, business_id: business_id ?? null, access_token: token,
           display_phone_number: info.display_phone_number, verified_name: info.verified_name,
           mode: coexist ? "coexistence" : "cloud_api", active: true, label: label ?? null,
         }, { onConflict: "phone_number_id" });
@@ -161,7 +172,7 @@ Deno.serve(async (req) => {
         return json({ ok: true });
       }
       case "sync_templates":
-        return json(await syncTemplates());
+        return json(await syncTemplates(company));
       case "create_template": {
         const t = input.template ?? {};
         if (!t.waba_id || !t.name || !t.body) return json({ error: "waba_id, name e body são obrigatórios" }, 400);
@@ -170,7 +181,7 @@ Deno.serve(async (req) => {
           method: "POST",
           body: { name, language: t.language || "pt_BR", category: t.category || "MARKETING", components: buildComponents(t) },
         });
-        await syncTemplates();
+        await syncTemplates(company);
         return json({ ok: true, ...out, name });
       }
       default:

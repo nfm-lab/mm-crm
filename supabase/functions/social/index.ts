@@ -5,16 +5,22 @@
 //  Equipe:        sync_comments {page_id} · send_dm {thread_id, text} · reply_comment {comment_id, text}
 //                 private_reply {comment_id, text} · hide_comment {comment_id, hide} · mark_read {thread_id}
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { CORS, crmUser, db, graph, GRAPH, isAdmin, json } from "../_shared/wa.ts";
+import { CORS, crmCtx, db, graph, GRAPH, json } from "../_shared/wa.ts";
 import { accountBy, backfillProfiles, ensureThread, messagesNode, SocialAccount } from "../_shared/social.ts";
 
 const APP_ID = Deno.env.get("WA_APP_ID") ?? "1476178584703008";
 const APP_SECRET = Deno.env.get("WA_APP_SECRET") ?? "";
-const PAGE_FIELDS = "messages,message_echoes,messaging_postbacks,feed";
-const IG_FIELDS = ["messages,messaging_postbacks,comments,live_comments", "messages,comments", "messages"];
+const PAGE_FIELDS = ["messages,message_echoes,messaging_postbacks,messaging_referrals,feed", "messages,message_echoes,messaging_postbacks,feed"];
+const IG_FIELDS = ["messages,messaging_postbacks,messaging_referral,comments,live_comments", "messages,messaging_postbacks,comments,live_comments", "messages,comments", "messages"];
+
+/** Conta já ligada a OUTRA empresa? (uma Página/Instagram pertence a uma empresa só) */
+async function ownedElsewhere(pageId: string, company: string) {
+  const { data } = await db.from("social_accounts").select("company_id").eq("page_id", pageId).maybeSingle();
+  return !!data && data.company_id !== company;
+}
 
 /** Login unificado: troca o código pelo token e conecta as contas profissionais do Instagram autorizadas. */
-async function connectInstagram(code: string, email: string) {
+async function connectInstagram(code: string, email: string, company: string) {
   const ex = await fetch(`${GRAPH}/oauth/access_token?client_id=${APP_ID}&client_secret=${encodeURIComponent(APP_SECRET)}` +
     `&code=${encodeURIComponent(code)}`).then((r) => r.json());
   if (!ex.access_token) throw new Error(ex.error?.message ?? "Não foi possível trocar o código do login por um token.");
@@ -41,16 +47,20 @@ async function connectInstagram(code: string, email: string) {
   }
   const out: Record<string, unknown>[] = [];
   for (const ig of igs) {
+    if (await ownedElsewhere(ig.id, company)) {
+      out.push({ instagram: ig.username ?? ig.id, subscribed: false, warning: "Esta conta já está ligada a outra empresa do CRM." });
+      continue;
+    }
     let subscribed = false, warning: string | null = null;
     for (const f of IG_FIELDS) {
       try { await graph(`${ig.id}/subscribed_apps?subscribed_fields=${f}`, token, { method: "POST" }); subscribed = true; warning = null; break; }
       catch (e) { warning = (e as Error).message; }
     }
     // Página do Facebook ligada a este Instagram (para buscar perfis com o token da Página e mover o histórico)
-    const linked = await linkedPage(ig.id);
-    await db.from("social_accounts").update({ ig_user_id: null, ig_username: null }).eq("ig_user_id", ig.id).neq("page_id", ig.id);
+    const linked = await linkedPage(ig.id, company);
+    await db.from("social_accounts").update({ ig_user_id: null, ig_username: null }).eq("company_id", company).eq("ig_user_id", ig.id).neq("page_id", ig.id);
     await db.from("social_accounts").upsert({
-      page_id: ig.id, page_name: ig.name ?? ig.username ?? null, ig_user_id: ig.id, ig_username: ig.username ?? null,
+      company_id: company, page_id: ig.id, page_name: ig.name ?? ig.username ?? null, ig_user_id: ig.id, ig_username: ig.username ?? null,
       picture_url: ig.profile_picture_url ?? null, access_token: token, subscribed, active: true, connected_by: email,
       login: "unified", token_expires_at: expiresAt, ...(linked ? { linked_page_id: linked } : {}),
     }, { onConflict: "page_id" });
@@ -65,8 +75,8 @@ async function connectInstagram(code: string, email: string) {
 }
 
 /** Descobre a Página do Facebook ligada a um Instagram: vínculo antigo no banco ou consulta com o token de cada Página. */
-async function linkedPage(igId: string): Promise<string | null> {
-  const { data: rows } = await db.from("social_accounts").select("page_id, ig_user_id, access_token, linked_page_id, login");
+async function linkedPage(igId: string, company: string): Promise<string | null> {
+  const { data: rows } = await db.from("social_accounts").select("page_id, ig_user_id, access_token, linked_page_id, login").eq("company_id", company);
   const known = (rows ?? []).find((r) => r.login === "facebook" && r.ig_user_id === igId)?.page_id
     ?? (rows ?? []).find((r) => r.page_id === igId)?.linked_page_id;
   if (known) return known;
@@ -77,7 +87,7 @@ async function linkedPage(igId: string): Promise<string | null> {
   return null;
 }
 
-async function connect(userToken: string, email: string) {
+async function connect(userToken: string, email: string, company: string) {
   // Token de longa duração → tokens de Página que não expiram
   const ex = await fetch(`${GRAPH}/oauth/access_token?grant_type=fb_exchange_token&client_id=${APP_ID}` +
     `&client_secret=${encodeURIComponent(APP_SECRET)}&fb_exchange_token=${encodeURIComponent(userToken)}`).then((r) => r.json());
@@ -88,14 +98,15 @@ async function connect(userToken: string, email: string) {
   );
   const out: Record<string, unknown>[] = [];
   for (const p of pages.data ?? []) {
+    if (await ownedElsewhere(p.id, company)) { out.push({ page: p.name, subscribed: false, warning: "Página já ligada a outra empresa do CRM." }); continue; }
     let subscribed = false, warning: string | null = null;
-    try {
-      await graph(`${p.id}/subscribed_apps?subscribed_fields=${PAGE_FIELDS}`, p.access_token, { method: "POST" });
-      subscribed = true;
-    } catch (e) { warning = (e as Error).message; }
+    for (const f of PAGE_FIELDS) {
+      try { await graph(`${p.id}/subscribed_apps?subscribed_fields=${f}`, p.access_token, { method: "POST" }); subscribed = true; warning = null; break; }
+      catch (e) { warning = (e as Error).message; }
+    }
     // Só Facebook: o Instagram é conectado pelo login unificado (ig_user_id fica como está até essa conexão)
     await db.from("social_accounts").upsert({
-      page_id: p.id, page_name: p.name, picture_url: p.picture?.data?.url ?? null,
+      company_id: company, page_id: p.id, page_name: p.name, picture_url: p.picture?.data?.url ?? null,
       access_token: p.access_token, subscribed, active: true, connected_by: email, login: "facebook",
     }, { onConflict: "page_id" });
     const igOfPage = await graph(`${p.id}?fields=instagram_business_account`, p.access_token).catch(() => null);
@@ -154,8 +165,8 @@ async function finishSync(rows: Record<string, unknown>[]) {
   return { imported: n, seen: rows.length };
 }
 
-async function accountOfComment(commentId: string) {
-  const { data: c } = await db.from("social_comments").select("*").eq("id", commentId).single();
+async function accountOfComment(commentId: string, company: string) {
+  const { data: c } = await db.from("social_comments").select("*").eq("id", commentId).eq("company_id", company).single();
   if (!c) throw new Error("Comentário não encontrado.");
   const acc = await accountBy("page_id", c.page_id);
   if (!acc) throw new Error("Conta desconectada ou desativada.");
@@ -164,10 +175,15 @@ async function accountOfComment(commentId: string) {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
-  const email = await crmUser(req);
-  if (!email) return json({ error: "não autorizado" }, 401);
   const input = await req.json().catch(() => ({}));
-  const admin = await isAdmin(email);
+  const ctx = await crmCtx(req, input.company_id);
+  if (!ctx) return json({ error: "não autorizado" }, 401);
+  const { email, company, admin } = ctx;
+  // conta da empresa selecionada (nunca de outra)
+  const ownAccount = async (pageId: string) => {
+    const acc = await accountBy("page_id", pageId);
+    return acc && acc.company_id === company ? acc : null;
+  };
   const now = new Date().toISOString();
 
   try {
@@ -175,12 +191,12 @@ Deno.serve(async (req) => {
       case "connect": {
         if (!admin) return json({ error: "Só o administrador conecta contas." }, 403);
         if (!input.user_token) return json({ error: "Falta o token do login da Meta." }, 400);
-        return json({ ok: true, pages: await connect(input.user_token, email) });
+        return json({ ok: true, pages: await connect(input.user_token, email, company) });
       }
       case "connect_instagram": {
         if (!admin) return json({ error: "Só o administrador conecta contas." }, 403);
         if (!input.code) return json({ error: "Falta o código do login da Meta." }, 400);
-        return json({ ok: true, ...(await connectInstagram(input.code, email)) });
+        return json({ ok: true, ...(await connectInstagram(input.code, email, company)) });
       }
       case "backfill_profiles": {
         if (!admin) return json({ error: "Só o administrador pode fazer isso." }, 403);
@@ -188,27 +204,28 @@ Deno.serve(async (req) => {
       }
       case "set_active": {
         if (!admin) return json({ error: "Só o administrador altera contas." }, 403);
-        await db.from("social_accounts").update({ active: !!input.active }).eq("page_id", input.page_id);
+        await db.from("social_accounts").update({ active: !!input.active }).eq("company_id", company).eq("page_id", input.page_id);
         return json({ ok: true });
       }
       case "disconnect": {
         if (!admin) return json({ error: "Só o administrador desconecta contas." }, 403);
-        const { data: a } = await db.from("social_accounts").select("access_token").eq("page_id", input.page_id).single();
-        if (a) await graph(`${input.page_id}/subscribed_apps`, a.access_token, { method: "DELETE" }).catch(() => {});
-        await db.from("social_accounts").delete().eq("page_id", input.page_id);
+        const { data: a } = await db.from("social_accounts").select("access_token").eq("company_id", company).eq("page_id", input.page_id).single();
+        if (!a) return json({ error: "Conta não encontrada." }, 404);
+        await graph(`${input.page_id}/subscribed_apps`, a.access_token, { method: "DELETE" }).catch(() => {});
+        await db.from("social_accounts").delete().eq("company_id", company).eq("page_id", input.page_id);
         return json({ ok: true });
       }
       case "sync_comments": {
-        const acc = await accountBy("page_id", input.page_id);
+        const acc = await ownAccount(input.page_id);
         if (!acc) return json({ error: "Conta não encontrada ou desativada." }, 404);
         return json({ ok: true, ...(await syncComments(acc)) });
       }
       case "send_dm": {
         const text = String(input.text ?? "").trim();
         if (!text) return json({ error: "Mensagem vazia." }, 400);
-        const { data: t } = await db.from("social_threads").select("*").eq("id", input.thread_id).single();
+        const { data: t } = await db.from("social_threads").select("*").eq("id", input.thread_id).eq("company_id", company).single();
         if (!t) return json({ error: "Conversa não encontrada." }, 404);
-        const acc = await accountBy("page_id", t.page_id);
+        const acc = await ownAccount(t.page_id);
         if (!acc) return json({ error: "Conta desconectada ou desativada." }, 400);
         const r = await graph(`${messagesNode(acc, t.channel)}/messages`, acc.access_token, {
           method: "POST",
@@ -222,13 +239,13 @@ Deno.serve(async (req) => {
         return json({ ok: true, id: r.message_id });
       }
       case "mark_read": {
-        await db.from("social_threads").update({ unread: 0 }).eq("id", input.thread_id);
+        await db.from("social_threads").update({ unread: 0 }).eq("company_id", company).eq("id", input.thread_id);
         return json({ ok: true });
       }
       case "reply_comment": {
         const text = String(input.text ?? "").trim();
         if (!text) return json({ error: "Resposta vazia." }, 400);
-        const { c, acc } = await accountOfComment(input.comment_id);
+        const { c, acc } = await accountOfComment(input.comment_id, company);
         const target = c.parent_id ?? c.id; // no Instagram/Facebook a resposta fica no comentário principal
         const r = c.channel === "instagram"
           ? await graph(`${target}/replies`, acc.access_token, { method: "POST", body: { message: text } })
@@ -247,7 +264,7 @@ Deno.serve(async (req) => {
         // Resposta no Direct/Messenger a partir do comentário (1 por comentário, até 7 dias depois)
         const text = String(input.text ?? "").trim();
         if (!text) return json({ error: "Mensagem vazia." }, 400);
-        const { c, acc } = await accountOfComment(input.comment_id);
+        const { c, acc } = await accountOfComment(input.comment_id, company);
         const r = await graph(`${messagesNode(acc, c.channel)}/messages`, acc.access_token, {
           method: "POST", body: { recipient: { comment_id: c.id }, message: { text } },
         });
@@ -262,7 +279,7 @@ Deno.serve(async (req) => {
         return json({ ok: true });
       }
       case "hide_comment": {
-        const { c, acc } = await accountOfComment(input.comment_id);
+        const { c, acc } = await accountOfComment(input.comment_id, company);
         const hide = input.hide !== false;
         await graph(`${c.id}?hide=${hide}`, acc.access_token, { method: "POST" });
         await db.from("social_comments").update({ hidden: hide }).eq("id", c.id);

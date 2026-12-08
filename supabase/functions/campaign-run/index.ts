@@ -4,19 +4,20 @@
 //  - {action:"preview", audience}     → conta o público e estima o custo, sem enviar
 //  - chamada do agendador (header x-cron-key) → inicia campanhas agendadas e continua as em andamento
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { CORS, crmUser, db, graph, json, recordOutbound, SB_URL, SERVICE_KEY, tokenFor } from "../_shared/wa.ts";
+import { CORS, crmCtx, db, graph, json, recordOutbound, SB_URL, SERVICE_KEY, tokenFor } from "../_shared/wa.ts";
 
 const BATCH = 120;          // mensagens por execução
 const CONCURRENCY = 8;      // envios simultâneos (bem abaixo do limite de 80/s da Cloud API)
 
 type Audience = { stage_ids?: number[]; tags?: string[]; only_opt_in?: boolean; wa_ids?: string[]; list_ids?: string[] };
 
-async function audienceContacts(a: Audience) {
-  let q = db.from("wa_contacts").select("wa_id, name, saved_name, customer_name, first_name, company, city, opted_out, marketing_opt_in");
+async function audienceContacts(company: string, a: Audience) {
+  let q = db.from("wa_contacts").select("wa_id, name, saved_name, customer_name, first_name, company, city, opted_out, marketing_opt_in")
+    .eq("company_id", company);
   // Listas de transmissão: o público é a soma dos membros (combinada com os demais filtros)
   let ids = a.wa_ids ?? [];
   if (a.list_ids?.length) {
-    const { data: members } = await db.from("contact_list_members").select("wa_id").in("list_id", a.list_ids).limit(50000);
+    const { data: members } = await db.from("contact_list_members").select("wa_id").eq("company_id", company).in("list_id", a.list_ids).limit(50000);
     ids = [...new Set([...ids, ...(members ?? []).map((m) => m.wa_id)])];
     if (!ids.length) return { all: [], eligible: [], excluded_opt_out: 0, excluded_no_opt_in: 0 };
   }
@@ -64,10 +65,10 @@ async function startCampaign(id: string) {
   if (!["draft", "scheduled", "paused"].includes(camp.status)) return camp;
   const { count } = await db.from("campaign_recipients").select("*", { count: "exact", head: true }).eq("campaign_id", id);
   if (!count) {
-    const { all } = await audienceContacts(camp.audience ?? {});
+    const { all } = await audienceContacts(camp.company_id, camp.audience ?? {});
     const a: Audience = camp.audience ?? {};
     const rows = all.map((c) => ({
-      campaign_id: id, wa_id: c.wa_id,
+      campaign_id: id, company_id: camp.company_id, wa_id: c.wa_id,
       status: c.opted_out || (a.only_opt_in && !c.marketing_opt_in) ? "skipped" : "pending",
       error: c.opted_out ? "descadastrado" : (a.only_opt_in && !c.marketing_opt_in) ? "sem consentimento" : null,
     }));
@@ -89,7 +90,8 @@ async function processBatch(id: string): Promise<{ sent: number; failed: number;
     await db.from("campaigns").update({ status: "done", finished_at: new Date().toISOString() }).eq("id", id);
     return { sent: 0, failed: 0, remaining: 0 };
   }
-  const { data: contacts } = await db.from("wa_contacts").select("wa_id, name, saved_name, customer_name, first_name, company, city, opted_out").in("wa_id", ids);
+  const { data: contacts } = await db.from("wa_contacts").select("wa_id, name, saved_name, customer_name, first_name, company, city, opted_out")
+    .eq("company_id", camp.company_id).in("wa_id", ids);
   let sent = 0, failed = 0;
   const queue = [...(contacts ?? [])];
   async function worker() {
@@ -177,14 +179,18 @@ Deno.serve(async (req) => {
       return json({ started: due?.length ?? 0 });
     }
 
-    const user = await crmUser(req);
-    if (!user) return json({ error: "não autorizado" }, 401);
+    const ctx = await crmCtx(req, input.company_id);
+    if (!ctx) return json({ error: "não autorizado" }, 401);
     const id = input.campaign_id;
+    if (id) {
+      const { data: own } = await db.from("campaigns").select("id").eq("id", id).eq("company_id", ctx.company).maybeSingle();
+      if (!own) return json({ error: "campanha não encontrada nesta empresa" }, 404);
+    }
 
     switch (input.action) {
       case "preview": {
-        const { all, eligible, excluded_opt_out, excluded_no_opt_in } = await audienceContacts(input.audience ?? {});
-        const { data: s } = await db.from("bot_settings").select("marketing_price_brl").eq("id", 1).single();
+        const { all, eligible, excluded_opt_out, excluded_no_opt_in } = await audienceContacts(ctx.company, input.audience ?? {});
+        const { data: s } = await db.from("bot_settings").select("marketing_price_brl").eq("company_id", ctx.company).maybeSingle();
         const price = Number(s?.marketing_price_brl ?? 0.3217);
         const isMarketing = (input.category ?? "MARKETING") === "MARKETING";
         return json({ total: all.length, eligible: eligible.length, excluded_opt_out, excluded_no_opt_in,
