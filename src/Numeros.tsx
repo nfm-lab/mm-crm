@@ -7,6 +7,11 @@ type Session = { waba_id?: string; phone_number_id?: string; business_id?: strin
 
 const QUALITY: Record<string, string> = { GREEN: "Alta", YELLOW: "Média", RED: "Baixa", UNKNOWN: "Sem dados" };
 
+const NAME_STATUS: Record<string, string> = {
+  APPROVED: "aprovado", AVAILABLE_WITHOUT_REVIEW: "liberado sem análise", PENDING_REVIEW: "em análise",
+  DECLINED: "recusado", EXPIRED: "expirado", NONE: "não enviado para análise", NON_EXISTS: "não enviado para análise",
+};
+
 export default function Numeros() {
   const [numbers, setNumbers] = useState<BusinessNumber[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -77,6 +82,13 @@ export default function Numeros() {
       const r = await callFn("wa-admin", { action: act, phone_number_id: n.phone_number_id, ...extra });
       if (act === "coexistence_sync") add("ok", `Sincronização pedida: ${JSON.stringify(r)}`);
       else if (act === "register_number") add("ok", "Número registrado na API.");
+      else if (act === "refresh_number") {
+        const label = (v?: string | null) => (v ? NAME_STATUS[v] ?? v : null);
+        const name = label(r?.name_status), pending = label(r?.new_name_status);
+        add(r?.name_status === "APPROVED" || r?.name_status === "AVAILABLE_WITHOUT_REVIEW" ? "ok" : "err",
+          `Atualizado. Nome de exibição "${r?.verified_name ?? ""}": ${name ?? "status não informado pela Meta"}` +
+          (pending && r?.new_name_status !== "NONE" ? ` · nome novo: ${pending}` : ""));
+      }
       else add("ok", "Atualizado.");
     } catch (e) { add("err", (e as Error).message); }
     setBusy(null);

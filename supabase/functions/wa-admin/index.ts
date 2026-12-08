@@ -22,7 +22,7 @@ async function exchangeCode(code: string): Promise<string> {
 async function refreshNumber(phoneNumberId: string) {
   const token = await tokenFor(phoneNumberId);
   const info = await graph(
-    `${phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,status,platform_type,is_on_biz_app,whatsapp_business_manager_messaging_limit,throughput`,
+    `${phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,status,platform_type,is_on_biz_app,whatsapp_business_manager_messaging_limit,throughput,name_status,new_name_status`,
     token,
   );
   const patch = {
@@ -34,7 +34,8 @@ async function refreshNumber(phoneNumberId: string) {
     mode: info.is_on_biz_app ? "coexistence" : "cloud_api",
   };
   await db.from("wa_business_numbers").update(patch).eq("phone_number_id", phoneNumberId);
-  return { phone_number_id: phoneNumberId, ...patch };
+  // name_status: aprovação do nome de exibição (número +1 555 da Meta só envia com o nome aprovado — erro 131037)
+  return { phone_number_id: phoneNumberId, ...patch, name_status: info.name_status ?? null, new_name_status: info.new_name_status ?? null };
 }
 
 async function coexistenceSync(phoneNumberId: string, token: string) {
