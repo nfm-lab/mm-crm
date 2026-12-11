@@ -248,3 +248,11 @@ fallback pela Página + conversations, mesclagem no move, move rodando na conex�
   source="site:<página>". Opcional: recuperação de carrinho só para quem consentiu; integração com Lead Ads.
   NÃO usar "identificação de visitantes" nem tentar obter WhatsApp pelo pixel (o pixel não devolve dados pessoais;
   mensagem sem consentimento viola LGPD e a política do WhatsApp Business e derruba a qualidade do número).
+
+ATUALIZAÇÃO 11/12/2026: a BM Uma Bala foi REATIVADA na Plataforma do WhatsApp Business (resposta do suporte da Meta:
+conta "compliant", restrição revertida; pode ser preciso reverificar/registrar o número de novo). A Meta também subiu
+o limite da BM Uma Bala para 2.000 conversas iniciadas pela empresa em 24h. Qualidade da conta (business-support-home):
+contas de mensagens sem problemas. Próximo: conectar o número da Erica (+55 11 96351-9647) em coexistência pela tela
+Números → "Conectar app Business", escolhendo o portfólio BM Uma Bala. A sincronização de contatos/histórico precisa
+ocorrer em até 24h (o connect_number já dispara). Cuidado com o volume de mensagens repetidas da Erica (foi um dos
+prováveis motivos do bloqueio): usar modelos aprovados e respeitar opt-in/opt-out.
