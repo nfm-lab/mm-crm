@@ -22,6 +22,9 @@ src/                     painel React + Vite (SPA), base "/mm-crm/"
                          etiquetas, opt-in, bot, notas. Valor do negócio saiu das telas (coluna deal_value continua no banco)
   Crm.tsx                funil (kanban arrastável) / lista, KPIs, filtros, importação de CSV
   Disparos.tsx           campanhas (lista, relatório ao vivo, pausar/retomar/cancelar), nova campanha, modelos
+  TemplateEditor.tsx     criador de modelos (cabeçalho texto/imagem/vídeo/documento/localização, amostras, botões, prévia, validações)
+  templates.tsx          tipos/ajudas de modelos: parâmetros de envio (TemplateParamsFields), prévia (TemplateBubble), waFormat()
+  EmojiPicker.tsx        seletor de emoji (chat do WhatsApp, Direct, comentários, modelos) + insertAtCursor/wrapSelection
   Numeros.tsx            Embedded Signup (coexistência ou número novo) + gestão dos números
   TreinarBot.tsx         configurações do bot, base de conhecimento (FAQ/links/arquivos/texto, com edição), playground
   Fluxos.tsx             "Respostas prontas" (#fluxos): fluxos por palavra-chave/gatilho para WhatsApp, Direct/Messenger e comentários
@@ -138,6 +141,11 @@ Push na `main` publica o painel sozinho (GitHub Actions). Funções e migraçõe
 - Relatório por fluxo (08/12): `flow_events` (kind run|sent|buttons|click|collected|stopped|webhook_ok|webhook_fail, conv =
   `wa:<wa_id>` ou id da social_thread) gravado pelo motor; clique = mensagem que bate com um botão enviado nas últimas 24 h
   (`trackClick` no bot-reply, antes dos fluxos). Painel lê a RPC `flow_report(p_flow, p_days)`.
+- Modelos (17/12): wa-admin create_template aceita `header {format TEXT|IMAGE|VIDEO|DOCUMENT|LOCATION, text, example, media_url}`
+  e `buttons [{type QUICK_REPLY|URL|PHONE_NUMBER|COPY_CODE, text, url (com {{1}} no fim = dinâmico), example, phone_number}]`;
+  mídia de exemplo sobe pela Resumable Upload API (`{APP_ID}/uploads` → header_handle). delete_template (admin) e o sync marcam
+  `status = DELETED` (campanhas apontam para wa_templates). `wa_templates.rejected_reason`. Parâmetros de envio (campanha e
+  sequência) em `_shared/template.ts`: header image|video|document|text|location, body[], buttons [{index, sub_type url|copy_code, value}].
 - Sequências do WhatsApp (08/12): `sequences` (steps `[{delay_hours, kind template|text, template_name, language, category,
   params{header,body[]}, text}]`, stop_on_reply, phone_number_id opcional) + `sequence_enrollments` (1 ativa por
   sequência/contato; status active|done|stopped). Entra por RPC `sequence_enroll(p_seq, p_tag, p_wa_ids)` ou passo de fluxo

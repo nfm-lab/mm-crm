@@ -1,5 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import ContactPanel from "./ContactPanel";
+import { EmojiFor } from "./EmojiPicker";
+import { waFormat } from "./templates";
 import { BusinessNumber, callFn, Contact, displayName, formatPhone, listNumbers, listStages, Message, sb, Stage, timeLabel } from "./lib";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -39,6 +41,7 @@ export default function Conversas() {
   const [showPanel, setShowPanel] = useState(true);
   const [stageFilter, setStageFilter] = useState<number | "">("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<string | null>(null);
   selectedRef.current = selected;
 
@@ -172,7 +175,7 @@ export default function Conversas() {
               {messages.map((m) => (
                 <div key={m.id} className={m.direction === "in" ? "bubble in" : `bubble out ${m.sent_by === "bot" || m.sent_by?.startsWith("flow:") ? "bot" : ""}`}>
                   {senderLabel(m) && <div className="sender">{senderLabel(m)}</div>}
-                  <div className="text">{m.body ?? `[${m.type ?? "mensagem"}]`}</div>
+                  <div className="text">{m.body ? waFormat(m.body) : `[${m.type ?? "mensagem"}]`}</div>
                   <div className="meta">{numbers.length > 1 && m.business_phone_number_id ? `${numbers.find((n) => n.phone_number_id === m.business_phone_number_id)?.verified_name ?? ""} · ` : ""}{timeLabel(m.sent_at)} {statusIcon(m)}</div>
                 </div>
               ))}
@@ -185,7 +188,8 @@ export default function Conversas() {
             )}
             {error && <div className="alert err slim">{error}</div>}
             <form className="composer" onSubmit={send}>
-              <textarea
+              <EmojiFor field={inputRef} value={text} setValue={setText} disabled={!windowOpen} />
+              <textarea ref={inputRef}
                 placeholder={windowOpen ? "Escreva uma mensagem…" : "Janela de 24h fechada — envio bloqueado até o cliente escrever de novo"}
                 value={text} rows={2} disabled={!windowOpen}
                 onChange={(e) => setText(e.target.value)}

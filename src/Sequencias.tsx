@@ -1,11 +1,10 @@
 import { FormEvent, useEffect, useState } from "react";
 import { BusinessNumber, callFn, formatPhone, listTags, sb, Tag } from "./lib";
-
-type Template = { id: string; waba_id: string; name: string; language: string; category: string; status: string; components: any[] };
+import { bodyOf, cleanParams, initParams, Template, TemplateParamsFields, TplParams, validateParams } from "./templates";
 export type SeqStep = {
   delay_hours: number; kind: "template" | "text"; text?: string;
   template_name?: string; language?: string; category?: string;
-  params?: { header?: { type: "image" | "text"; link?: string; text?: string }; body?: string[] };
+  params?: TplParams;
 };
 export type Sequence = {
   id: string; name: string; active: boolean; phone_number_id: string | null; stop_on_reply: boolean; steps: SeqStep[];
@@ -16,9 +15,6 @@ type Enrollment = {
   stop_reason: string | null; last_error: string | null; source: string | null; enrolled_at: string; last_sent_at: string | null;
 };
 
-const bodyOf = (t?: Template | null) => t?.components?.find((c: any) => c.type === "BODY")?.text ?? "";
-const headerOf = (t?: Template | null) => t?.components?.find((c: any) => c.type === "HEADER");
-const varCount = (text: string) => new Set(text.match(/\{\{\d+\}\}/g) ?? []).size;
 const when = (h: number) => (h >= 24 && h % 24 === 0 ? `${h / 24} dia${h === 24 ? "" : "s"}` : `${h} h`);
 const STATUS: Record<Enrollment["status"], string> = { active: "na fila", done: "concluiu", stopped: "parou" };
 const dt = (iso: string | null) => (iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—");
@@ -214,9 +210,7 @@ function SeqEditor({ seq, numbers, templates, onClose, onSaved }: {
   function pickTemplate(i: number, id: string) {
     const t = usable.find((x) => x.id === id);
     if (!t) return setStep(i, { template_name: undefined, language: undefined, category: undefined, params: { body: [] } });
-    const n = varCount(bodyOf(t));
-    setStep(i, { template_name: t.name, language: t.language, category: t.category,
-      params: { body: Array.from({ length: n }, (_, k) => (k === 0 ? "{{nome}}" : "")) } });
+    setStep(i, { template_name: t.name, language: t.language, category: t.category, params: initParams(t) });
   }
 
   async function save(e: FormEvent) {
@@ -230,18 +224,13 @@ function SeqEditor({ seq, numbers, templates, onClose, onSaved }: {
       if (x.kind === "text") { if (!x.text?.trim()) return setErr(`${n}: escreva o texto.`); continue; }
       const t = tplOf(x);
       if (!t) return setErr(`${n}: escolha um modelo aprovado.`);
-      if ((x.params?.body ?? []).some((v) => !v.trim())) return setErr(`${n}: preencha as variáveis do modelo.`);
-      const h = headerOf(t);
-      if (h?.format === "IMAGE" && !/^https:\/\//.test(x.params?.header?.link ?? "")) return setErr(`${n}: informe o link (https) da imagem do cabeçalho.`);
+      const bad = validateParams(t, x.params ?? {});
+      if (bad) return setErr(`${n}: ${bad[0].toLowerCase()}${bad.slice(1)}`);
     }
     const clean = steps.map((x): SeqStep => {
       const base = { delay_hours: Math.max(Number(x.delay_hours) || 0, 0), kind: x.kind };
       if (x.kind === "text") return { ...base, text: x.text!.trim() };
-      const h = headerOf(tplOf(x));
-      const params: SeqStep["params"] = { body: x.params?.body ?? [] };
-      if (h?.format === "IMAGE") params.header = { type: "image", link: x.params?.header?.link };
-      if (h?.format === "TEXT" && /\{\{1\}\}/.test(h.text ?? "")) params.header = { type: "text", text: x.params?.header?.text || "{{nome}}" };
-      return { ...base, template_name: x.template_name, language: x.language, category: x.category, params };
+      return { ...base, template_name: x.template_name, language: x.language, category: x.category, params: cleanParams(tplOf(x), x.params ?? {}) };
     });
     setBusy(true);
     const { data: { user } } = await sb.auth.getUser();
@@ -276,7 +265,6 @@ function SeqEditor({ seq, numbers, templates, onClose, onSaved }: {
 
           {steps.map((x, i) => {
             const t = x.kind === "template" ? tplOf(x) : null;
-            const h = headerOf(t);
             return (
               <div key={i} className="card" style={{ background: "var(--bg)" }}>
                 <div className="row">
@@ -304,16 +292,7 @@ function SeqEditor({ seq, numbers, templates, onClose, onSaved }: {
                     {usable.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.language}) · {m.category === "MARKETING" ? "marketing" : "utilidade"}</option>)}
                   </select>
                   {t && <div className="muted small" style={{ whiteSpace: "pre-wrap" }}>{bodyOf(t)}</div>}
-                  {h?.format === "IMAGE" && <label className="mini">Link da imagem do cabeçalho (https://…)
-                    <input value={x.params?.header?.link ?? ""} onChange={(e) => setStep(i, { params: { ...x.params, header: { type: "image", link: e.target.value } } })} /></label>}
-                  {h?.format === "TEXT" && /\{\{1\}\}/.test(h.text ?? "") && <label className="mini">Variável do título
-                    <input value={x.params?.header?.text ?? ""} placeholder="{{nome}}" onChange={(e) => setStep(i, { params: { ...x.params, header: { type: "text", text: e.target.value } } })} /></label>}
-                  {(x.params?.body ?? []).map((v, k) => (
-                    <label key={k} className="mini">{`{{${k + 1}}}`}
-                      <input value={v} placeholder="{{nome}}, {{empresa}}, {{cidade}} ou texto fixo"
-                        onChange={(e) => setStep(i, { params: { ...x.params, body: (x.params?.body ?? []).map((b, j) => (j === k ? e.target.value : b)) } })} />
-                    </label>
-                  ))}
+                  <TemplateParamsFields tpl={t} value={x.params ?? {}} onChange={(p) => setStep(i, { params: p })} onError={setErr} />
                   {t?.category === "MARKETING" && <span className="muted small">Marketing: só vai para quem aceitou receber promoções.</span>}
                 </>}
               </div>

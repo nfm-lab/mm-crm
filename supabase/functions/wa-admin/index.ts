@@ -3,7 +3,8 @@
 //    registra o número novo ou sincroniza a coexistência) e salva o número no CRM
 //  - refresh_number: atualiza nome, qualidade e limite do número
 //  - sync_templates: baixa os modelos de mensagem da Meta
-//  - create_template: envia um modelo novo para aprovação
+//  - create_template: envia um modelo novo para aprovação (cabeçalho texto/imagem/vídeo/documento/localização, botões)
+//  - delete_template: exclui um modelo na Meta
 //  - coexistence_sync: dispara de novo a sincronização de contatos/histórico (até 24h após conectar)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { crmCtx, db, graph, GRAPH, json, CORS, tokenFor } from "../_shared/wa.ts";
@@ -60,40 +61,117 @@ async function syncTemplates(company: string) {
   let count = 0;
   for (const waba of wabas) {
     const token = await tokenFor(null, waba);
-    let url: string | null = `${waba}/message_templates?fields=id,name,language,category,status,components,quality_score&limit=100`;
+    let url: string | null = `${waba}/message_templates?fields=id,name,language,category,status,components,quality_score,rejected_reason&limit=100`;
+    const seen: string[] = [];
     while (url) {
       const page = await graph(url, token);
       const rows = (page.data ?? []).map((t: any) => ({
         id: t.id, company_id: company, waba_id: waba, name: t.name, language: t.language, category: t.category,
         status: t.status, components: t.components, quality: t.quality_score?.score ?? null,
-        updated_at: new Date().toISOString(),
+        rejected_reason: t.rejected_reason ?? null, updated_at: new Date().toISOString(),
       }));
-      if (rows.length) await db.from("wa_templates").upsert(rows, { onConflict: "id" });
+      seen.push(...rows.map((r: any) => r.id));
+      if (rows.length) {
+        const { error } = await db.from("wa_templates").upsert(rows, { onConflict: "id" });
+        // banco sem a coluna rejected_reason (migração ainda não aplicada): grava sem ela
+        if (error && /rejected_reason/.test(error.message)) {
+          await db.from("wa_templates").upsert(rows.map(({ rejected_reason: _r, ...r }: any) => r), { onConflict: "id" });
+        }
+      }
       count += rows.length;
       const next: string | undefined = page.paging?.next;
       url = next ? next.replace(/^https:\/\/graph\.facebook\.com\/v[\d.]+\//, "") : null;
     }
+    // modelos excluídos na Meta ficam marcados (campanhas antigas ainda apontam para eles)
+    if (seen.length) await db.from("wa_templates").update({ status: "DELETED", updated_at: new Date().toISOString() })
+      .eq("company_id", company).eq("waba_id", waba).neq("status", "DELETED").not("id", "in", `(${seen.join(",")})`);
   }
   return { synced: count, wabas: wabas.length };
 }
 
-function buildComponents(t: any) {
+const MEDIA_LIMIT: Record<string, { mb: number; types: string[] }> = {
+  IMAGE: { mb: 5, types: ["image/jpeg", "image/png"] },
+  VIDEO: { mb: 16, types: ["video/mp4", "video/3gpp"] },
+  DOCUMENT: { mb: 100, types: ["application/pdf"] },
+};
+
+/** Envia o arquivo de exemplo do cabeçalho pela Resumable Upload API e devolve o "header_handle" que a Meta exige. */
+async function headerHandle(mediaUrl: string, format: string, token: string): Promise<string> {
+  if (!/^https:\/\//i.test(mediaUrl)) throw new Error("O arquivo de exemplo do cabeçalho precisa de um link https.");
+  const res = await fetch(mediaUrl);
+  if (!res.ok) throw new Error(`Não foi possível baixar o arquivo de exemplo do cabeçalho (${res.status}).`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const lim = MEDIA_LIMIT[format];
+  const type = (res.headers.get("content-type") ?? "").split(";")[0].trim()
+    || (format === "IMAGE" ? "image/jpeg" : format === "VIDEO" ? "video/mp4" : "application/pdf");
+  if (lim && !lim.types.includes(type)) throw new Error(`Formato ${type} não aceito no cabeçalho. Use ${lim.types.join(" ou ")}.`);
+  if (lim && bytes.length > lim.mb * 1024 * 1024) throw new Error(`O arquivo do cabeçalho passa de ${lim.mb} MB.`);
+  const name = decodeURIComponent(mediaUrl.split("?")[0].split("/").pop() || "exemplo").slice(-100);
+  const start = await fetch(`${GRAPH}/${APP_ID}/uploads?file_name=${encodeURIComponent(name)}&file_length=${bytes.length}&file_type=${encodeURIComponent(type)}`, {
+    method: "POST", headers: { Authorization: `OAuth ${token}` },
+  });
+  const s = await start.json().catch(() => ({}));
+  if (!start.ok || !s.id) throw new Error(s.error?.error_user_msg || s.error?.message || "A Meta recusou o envio do arquivo de exemplo.");
+  const up = await fetch(`${GRAPH}/${s.id}`, {
+    method: "POST", headers: { Authorization: `OAuth ${token}`, file_offset: "0" }, body: bytes,
+  });
+  const u = await up.json().catch(() => ({}));
+  if (!up.ok || !u.h) throw new Error(u.error?.error_user_msg || u.error?.message || "A Meta não devolveu o identificador do arquivo de exemplo.");
+  return u.h;
+}
+
+const varsIn = (s: string) => (s.match(/\{\{(\d+)\}\}/g) ?? []).map((v) => Number(v.replace(/\D/g, "")));
+
+/** Conferência mínima no servidor (o painel faz a completa, com mensagens detalhadas). */
+function checkTemplate(t: any): string | null {
+  const body = String(t.body ?? "");
+  if (!body.trim()) return "Escreva o texto da mensagem.";
+  if (body.length > 1024) return "O texto passou de 1024 caracteres.";
+  const v = [...new Set(varsIn(body))].sort((a, b) => a - b);
+  if (v.some((n, i) => n !== i + 1)) return "As variáveis precisam ser sequenciais: {{1}}, {{2}}, {{3}}…";
+  if (/^\{\{\d+\}\}/.test(body.trim()) || /\{\{\d+\}\}$/.test(body.trim())) return "As variáveis não podem estar no início nem no fim do texto.";
+  if (/\}\}\s*\{\{/.test(body)) return "Duas variáveis não podem ficar coladas.";
+  if ((t.footer ?? "").length > 60) return "O rodapé pode ter até 60 caracteres.";
+  if ((t.header?.text ?? t.header_text ?? "").length > 60) return "O cabeçalho pode ter até 60 caracteres.";
+  const b: any[] = t.buttons ?? [];
+  if (b.length > 10) return "No máximo 10 botões.";
+  if (b.filter((x) => x.type === "URL").length > 2) return "No máximo 2 botões de link.";
+  if (b.filter((x) => x.type === "PHONE_NUMBER").length > 1) return "No máximo 1 botão de ligar.";
+  if (b.filter((x) => x.type === "COPY_CODE").length > 1) return "No máximo 1 botão de copiar código.";
+  return null;
+}
+
+async function buildComponents(t: any, token: string) {
   const components: any[] = [];
-  if (t.header_text) {
-    const c: any = { type: "HEADER", format: "TEXT", text: t.header_text };
-    if (/\{\{1\}\}/.test(t.header_text)) c.example = { header_text: [t.header_example || "Exemplo"] };
+  // formato novo: t.header = {format, text, example, media_url}; legado: header_text / header_image_url
+  const h = t.header ?? (t.header_text ? { format: "TEXT", text: t.header_text, example: t.header_example }
+    : t.header_image_url ? { format: "IMAGE", media_url: t.header_image_url } : null);
+  if (h?.format === "TEXT" && h.text) {
+    const c: any = { type: "HEADER", format: "TEXT", text: h.text };
+    if (/\{\{1\}\}/.test(h.text)) c.example = { header_text: [h.example || "Exemplo"] };
     components.push(c);
-  } else if (t.header_image_url) {
-    components.push({ type: "HEADER", format: "IMAGE", example: { header_url: [t.header_image_url] } });
+  } else if (["IMAGE", "VIDEO", "DOCUMENT"].includes(h?.format)) {
+    components.push({ type: "HEADER", format: h.format, example: { header_handle: [await headerHandle(h.media_url, h.format, token)] } });
+  } else if (h?.format === "LOCATION") {
+    components.push({ type: "HEADER", format: "LOCATION" });
   }
-  const vars = [...new Set(((t.body as string).match(/\{\{(\d+)\}\}/g) ?? []))];
+  const vars = [...new Set(varsIn(t.body))];
   const body: any = { type: "BODY", text: t.body };
   if (vars.length) body.example = { body_text: [vars.map((_, i) => t.body_examples?.[i] || `exemplo${i + 1}`)] };
   components.push(body);
   if (t.footer) components.push({ type: "FOOTER", text: t.footer });
-  const buttons: any[] = [];
-  for (const b of t.quick_replies ?? []) if (b) buttons.push({ type: "QUICK_REPLY", text: b });
-  if (t.url_button?.text && t.url_button?.url) buttons.push({ type: "URL", text: t.url_button.text, url: t.url_button.url });
+  const raw: any[] = t.buttons ?? [
+    ...(t.quick_replies ?? []).filter(Boolean).map((text: string) => ({ type: "QUICK_REPLY", text })),
+    ...(t.url_button?.text && t.url_button?.url ? [{ type: "URL", ...t.url_button }] : []),
+  ];
+  // respostas rápidas precisam ficar juntas: vão antes dos outros botões
+  const ordered = [...raw.filter((b) => b.type === "QUICK_REPLY"), ...raw.filter((b) => b.type !== "QUICK_REPLY")];
+  const buttons = ordered.map((b) => {
+    if (b.type === "URL") return { type: "URL", text: b.text, url: b.url, ...(/\{\{1\}\}/.test(b.url) ? { example: [b.example || b.url.replace("{{1}}", "exemplo")] } : {}) };
+    if (b.type === "PHONE_NUMBER") return { type: "PHONE_NUMBER", text: b.text, phone_number: b.phone_number };
+    if (b.type === "COPY_CODE") return { type: "COPY_CODE", example: b.example };
+    return { type: "QUICK_REPLY", text: b.text };
+  });
   if (buttons.length) components.push({ type: "BUTTONS", buttons });
   return components;
 }
@@ -113,6 +191,7 @@ Deno.serve(async (req) => {
   const denied = () => json({ error: "Número não pertence a esta empresa." }, 403);
   if (["register_number", "refresh_number", "coexistence_sync", "set_active", "get_automation", "set_automation"].includes(input.action) && !(await ownNumber(input.phone_number_id))) return denied();
   if (input.action === "create_template" && !(await ownWaba(input.template?.waba_id))) return denied();
+  if (input.action === "delete_template" && !(await ownWaba(input.waba_id))) return denied();
 
   try {
     switch (input.action) {
@@ -191,13 +270,25 @@ Deno.serve(async (req) => {
       case "create_template": {
         const t = input.template ?? {};
         if (!t.waba_id || !t.name || !t.body) return json({ error: "waba_id, name e body são obrigatórios" }, 400);
-        const name = String(t.name).toLowerCase().normalize("NFD").replace(/[^\w]+/g, "_").replace(/^_|_$/g, "");
-        const out = await graph(`${t.waba_id}/message_templates`, await tokenFor(null, t.waba_id), {
+        const name = String(t.name).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9_]+/g, "_").replace(/^_|_$/g, "");
+        const bad = checkTemplate(t);
+        if (bad) return json({ error: bad }, 400);
+        const token = await tokenFor(null, t.waba_id);
+        const out = await graph(`${t.waba_id}/message_templates`, token, {
           method: "POST",
-          body: { name, language: t.language || "pt_BR", category: t.category || "MARKETING", components: buildComponents(t) },
+          body: { name, language: t.language || "pt_BR", category: t.category || "MARKETING", components: await buildComponents(t, token) },
         });
         await syncTemplates(company);
         return json({ ok: true, ...out, name });
+      }
+      case "delete_template": {
+        if (!ctx.admin) return json({ error: "Só administradores podem excluir modelos." }, 403);
+        if (!input.name) return json({ error: "name é obrigatório" }, 400);
+        const q = new URLSearchParams({ name: String(input.name), ...(input.template_id ? { hsm_id: String(input.template_id) } : {}) });
+        await graph(`${input.waba_id}/message_templates?${q}`, await tokenFor(null, input.waba_id), { method: "DELETE" });
+        if (input.template_id) await db.from("wa_templates").update({ status: "DELETED", updated_at: new Date().toISOString() })
+          .eq("id", input.template_id).eq("company_id", company);
+        return json({ ok: true });
       }
       default:
         return json({ error: "ação desconhecida" }, 400);

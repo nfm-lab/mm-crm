@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { EmojiFor } from "./EmojiPicker";
 import { callFn, getMe, loadFbSdk, Me, sb, timeLabel } from "./lib";
 
 type Account = { page_id: string; page_name: string | null; ig_user_id: string | null; ig_username: string | null; picture_url: string | null; subscribed: boolean; active: boolean; connected_by: string | null; created_at: string; login: "facebook" | "unified"; token_expires_at: string | null; bot_dm: boolean; bot_comments: "off" | "public" | "private" };
@@ -76,6 +77,7 @@ function Direct({ accounts }: { accounts: Account[] }) {
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const selRef = useRef<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   selRef.current = sel;
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -189,7 +191,8 @@ function Direct({ accounts }: { accounts: Account[] }) {
             {!windowOpen && <div className="alert warn slim">Passaram mais de 24h desde a última mensagem do cliente: a Meta só aceita resposta depois que ele escrever de novo.</div>}
             {err && <div className="alert err slim">{err}</div>}
             <form className="composer" onSubmit={send}>
-              <textarea rows={2} disabled={!windowOpen} placeholder={windowOpen ? "Escreva uma mensagem…" : "Janela de 24h fechada — envio bloqueado até o cliente escrever de novo"} value={text} onChange={(e) => setText(e.target.value)}
+              <EmojiFor field={inputRef} value={text} setValue={setText} disabled={!windowOpen} />
+              <textarea ref={inputRef} rows={2} disabled={!windowOpen} placeholder={windowOpen ? "Escreva uma mensagem…" : "Janela de 24h fechada — envio bloqueado até o cliente escrever de novo"} value={text} onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(e as unknown as FormEvent); } }} />
               <button className="btn primary" disabled={sending || !text.trim() || !windowOpen}>{sending ? "…" : "Enviar"}</button>
             </form>
@@ -277,6 +280,7 @@ function CommentCard({ c, replies, busy, act, markDone }: {
 }) {
   const [mode, setMode] = useState<"public" | "private" | null>(null);
   const [text, setText] = useState("");
+  const replyRef = useRef<HTMLTextAreaElement>(null);
   const oldForPrivate = Date.now() - new Date(c.created_at).getTime() > 7 * 86400_000;
 
   async function submit(e: FormEvent) {
@@ -315,9 +319,10 @@ function CommentCard({ c, replies, busy, act, markDone }: {
       )}
       {mode ? (
         <form className="stack tight" onSubmit={submit}>
-          <textarea rows={2} autoFocus value={text} onChange={(e) => setText(e.target.value)}
+          <textarea ref={replyRef} rows={2} autoFocus value={text} onChange={(e) => setText(e.target.value)}
             placeholder={mode === "public" ? "Resposta pública no post…" : "Mensagem privada (vai para o Direct/Messenger da pessoa)…"} />
           <div className="row end">
+            <EmojiFor field={replyRef} value={text} setValue={setText} up={false} />
             <button type="button" className="btn small-btn" onClick={() => setMode(null)}>Cancelar</button>
             <button className="btn small-btn primary" disabled={!text.trim() || !!busy}>{mode === "public" ? "Publicar resposta" : "Enviar no privado"}</button>
           </div>
