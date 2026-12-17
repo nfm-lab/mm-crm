@@ -7,7 +7,7 @@
 //  - delete_template: exclui um modelo na Meta
 //  - coexistence_sync: dispara de novo a sincronização de contatos/histórico (até 24h após conectar)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { crmCtx, db, graph, GRAPH, json, CORS, tokenFor } from "../_shared/wa.ts";
+import { crmCtx, db, graph, GRAPH, json, CORS, SB_URL, tokenFor } from "../_shared/wa.ts";
 
 const APP_ID = Deno.env.get("WA_APP_ID") ?? "1476178584703008";
 const APP_SECRET = Deno.env.get("WA_APP_SECRET") ?? "";
@@ -97,7 +97,9 @@ const MEDIA_LIMIT: Record<string, { mb: number; types: string[] }> = {
 
 /** Envia o arquivo de exemplo do cabeçalho pela Resumable Upload API e devolve o "header_handle" que a Meta exige. */
 async function headerHandle(mediaUrl: string, format: string, token: string): Promise<string> {
-  if (!/^https:\/\//i.test(mediaUrl)) throw new Error("O arquivo de exemplo do cabeçalho precisa de um link https.");
+  // só baixa arquivos do próprio Storage do CRM (o painel envia para o bucket flow-media)
+  if (!String(mediaUrl ?? "").startsWith(`${SB_URL}/storage/v1/object/public/flow-media/`))
+    throw new Error("Envie o arquivo de exemplo do cabeçalho pelo painel (botão de enviar arquivo).");
   const res = await fetch(mediaUrl);
   if (!res.ok) throw new Error(`Não foi possível baixar o arquivo de exemplo do cabeçalho (${res.status}).`);
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -274,12 +276,25 @@ Deno.serve(async (req) => {
         const bad = checkTemplate(t);
         if (bad) return json({ error: bad }, 400);
         const token = await tokenFor(null, t.waba_id);
-        const out = await graph(`${t.waba_id}/message_templates`, token, {
-          method: "POST",
-          body: { name, language: t.language || "pt_BR", category: t.category || "MARKETING", components: await buildComponents(t, token) },
-        });
+        const category = t.category || "MARKETING";
+        // período de validade (TTL): marketing 12 h–30 dias, utilidade 30 s–12 h
+        const ttl = Number(t.message_send_ttl_seconds) || 0;
+        const [tmin, tmax] = category === "UTILITY" ? [30, 43200] : [43200, 2592000];
+        if (ttl && (ttl < tmin || ttl > tmax)) return json({ error: "Período de validade fora do permitido para a categoria." }, 400);
+        const tpl = { name, language: t.language || "pt_BR", category, components: await buildComponents(t, token) };
+        let out: any;
+        let warning: string | undefined;
+        try {
+          out = await graph(`${t.waba_id}/message_templates`, token, { method: "POST", body: ttl ? { ...tpl, message_send_ttl_seconds: ttl } : tpl });
+        } catch (e) {
+          // a Meta pode recusar a validade personalizada (ex.: marketing fora da Marketing Messages API):
+          // tenta sem ela; se o problema for outro, a 2ª tentativa falha com o mesmo erro
+          if (!ttl) throw e;
+          out = await graph(`${t.waba_id}/message_templates`, token, { method: "POST", body: tpl });
+          warning = `a Meta não aceitou o período de validade nesta conta (${(e as Error).message}); o modelo foi criado sem ele.`;
+        }
         await syncTemplates(company);
-        return json({ ok: true, ...out, name });
+        return json({ ok: true, ...out, name, ...(warning ? { warning } : {}) });
       }
       case "delete_template": {
         if (!ctx.admin) return json({ error: "Só administradores podem excluir modelos." }, 403);

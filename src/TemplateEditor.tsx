@@ -10,17 +10,22 @@ type Form = {
   waba_id: string; name: string; category: "MARKETING" | "UTILITY"; language: string;
   header_format: HeaderFormat; header_text: string; header_example: string; media_url: string;
   body: string; samples: string[]; footer: string; buttons: Btn[];
+  ttl_on: boolean; ttl_hours: number;
 };
 
 const STATUS_LABEL: Record<string, string> = { APPROVED: "aprovado", PENDING: "em análise", REJECTED: "rejeitado", PAUSED: "pausado", DISABLED: "desativado", IN_APPEAL: "em recurso", DELETED: "excluído" };
 const HEADER_LABEL: Record<HeaderFormat, string> = { NONE: "Nenhum", TEXT: "Texto", IMAGE: "Imagem", VIDEO: "Vídeo", DOCUMENT: "Documento", LOCATION: "Localização" };
 const BTN_LABEL: Record<BtnType, string> = { QUICK_REPLY: "Resposta rápida", URL: "Abrir link", PHONE_NUMBER: "Ligar", COPY_CODE: "Copiar código" };
 const BTN_MAX: Record<BtnType, number> = { QUICK_REPLY: 10, URL: 2, PHONE_NUMBER: 1, COPY_CODE: 1 };
+/** Período de validade (TTL): se a Meta não conseguir entregar nesse prazo, a mensagem é descartada (e não é cobrada). */
+const TTL_OPTIONS: Record<Form["category"], number[]> = { MARKETING: [12, 24, 48, 72, 168, 336, 720], UTILITY: [1, 2, 3, 6, 12] };
+const ttlLabel = (h: number) => (h >= 24 ? `${h / 24} dia${h === 24 ? "" : "s"}` : `${h} hora${h === 1 ? "" : "s"}`);
 const LIMIT = { body: 1024, header: 60, footer: 60, button: 25, buttons: 10 };
 
 const EMPTY = (waba_id = ""): Form => ({
   waba_id, name: "", category: "MARKETING", language: "pt_BR", header_format: "NONE", header_text: "", header_example: "", media_url: "",
   body: "Olá {{1}}! Temos novidades para você. ", samples: ["Maria"], footer: "Responda SAIR para não receber promoções", buttons: [{ type: "QUICK_REPLY", text: "Parar promoções" }],
+  ttl_on: false, ttl_hours: 12,
 });
 
 /** Nome aceito pela Meta: minúsculas, números e _. */
@@ -112,6 +117,7 @@ export function checkTemplate(f: Form): { errors: string[]; tips: string[] } {
   if ((body.match(/\p{Extended_Pictographic}/gu) ?? []).length > 10) tips.push("Muitos emojis deixam a mensagem com cara de spam.");
   if ((body.match(/\b[A-ZÀ-Ú]{5,}\b/g) ?? []).length > 3) tips.push("Evite CAIXA ALTA: parece grito e a Meta pode classificar como spam.");
   if (f.category === "UTILITY" && /promo|desconto|oferta|cupom|liquida/i.test(body)) tips.push("Texto com promoção costuma ser reclassificado como Marketing pela Meta.");
+  if (f.ttl_on && !TTL_OPTIONS[f.category].includes(f.ttl_hours)) errors.push("Escolha um período de validade da lista.");
   return { errors, tips };
 }
 
@@ -127,6 +133,7 @@ function toPayload(f: Form) {
       media_url: ["IMAGE", "VIDEO", "DOCUMENT"].includes(f.header_format) ? f.media_url : undefined,
     },
     body: f.body.trim(), body_examples: f.samples.slice(0, nVars),
+    message_send_ttl_seconds: f.ttl_on ? f.ttl_hours * 3600 : undefined,
     footer: f.footer.trim() || undefined,
     buttons: sorted.map((b) => b.type === "QUICK_REPLY" ? { type: b.type, text: b.text.trim() }
       : b.type === "URL" ? { type: b.type, text: b.text.trim(), url: b.url!.trim() + (b.dynamic ? "{{1}}" : ""), example: b.dynamic ? b.url!.trim() + b.example!.trim() : undefined }
@@ -165,6 +172,7 @@ function fromTemplate(t: Template): Form {
       if (b.type === "COPY_CODE") return { type: "COPY_CODE", text: "", example: "" };
       return { type: "QUICK_REPLY", text: b.text };
     }) as Btn[],
+    ttl_on: false, ttl_hours: 12,
   };
 }
 
@@ -229,7 +237,7 @@ export default function Templates({ numbers, templates, reload }: { numbers: Bus
     setBusy(true); setMsg(null);
     try {
       const r = await callFn("wa-admin", { action: "create_template", template: toPayload(f) });
-      setMsg({ kind: "ok", text: `Modelo "${r.name}" enviado para análise da Meta (status: ${STATUS_LABEL[r.status] ?? r.status ?? "em análise"}). A aprovação costuma levar de minutos a 24 h.` });
+      setMsg({ kind: "ok", text: `Modelo "${r.name}" enviado para análise da Meta (status: ${STATUS_LABEL[r.status] ?? r.status ?? "em análise"}). A aprovação costuma levar de minutos a 24 h.${r.warning ? ` Atenção: ${r.warning}` : ""}` });
       setF(EMPTY(f.waba_id)); setTouched(false);
       reload();
     } catch (e2) { setMsg({ kind: "err", text: (e2 as Error).message }); }
@@ -287,7 +295,7 @@ export default function Templates({ numbers, templates, reload }: { numbers: Bus
               </select>
             </label>
             <label className="mini">Categoria
-              <select value={f.category} onChange={(e) => set({ category: e.target.value as Form["category"], buttons: e.target.value === "MARKETING" ? f.buttons : f.buttons.filter((b) => b.type !== "COPY_CODE") })}>
+              <select value={f.category} onChange={(e) => set({ category: e.target.value as Form["category"], ttl_hours: 12, buttons: e.target.value === "MARKETING" ? f.buttons : f.buttons.filter((b) => b.type !== "COPY_CODE") })}>
                 <option value="MARKETING">Marketing (promoções, novidades)</option>
                 <option value="UTILITY">Utilidade (pedido, entrega, cadastro)</option>
               </select>
@@ -348,6 +356,18 @@ export default function Templates({ numbers, templates, reload }: { numbers: Bus
               ))}
             </div>
           )}
+
+          <div className="mini-title">Período de validade</div>
+          <label className="row start small"><input type="checkbox" checked={f.ttl_on} onChange={(e) => set({ ttl_on: e.target.checked })} />
+            Período de validade personalizado</label>
+          {f.ttl_on ? <>
+            <select value={f.ttl_hours} onChange={(e) => set({ ttl_hours: Number(e.target.value) })}>
+              {TTL_OPTIONS[f.category].map((h) => <option key={h} value={h}>{ttlLabel(h)}</option>)}
+            </select>
+            <p className="muted small">Se o WhatsApp não conseguir entregar dentro desse prazo (celular desligado, sem internet), a mensagem é descartada
+              e não é cobrada. Bom para ofertas com prazo.{f.category === "MARKETING" && <> <b>Marketing:</b> a Meta só aplica a validade quando a mensagem
+              sai pela Marketing Messages API; o CRM hoje envia pela Cloud API, onde o padrão da Meta (até 30 dias) continua valendo.</>}</p>
+          </> : <p className="muted small">Desligado: vale o padrão da Meta (a entrega é tentada por até 30 dias).</p>}
 
           <label className="mini"><span className="label-row">Rodapé (opcional) <span className="muted counter">{f.footer.length}/{LIMIT.footer}</span></span>
             <input value={f.footer} maxLength={LIMIT.footer} onChange={(e) => set({ footer: e.target.value })} />
