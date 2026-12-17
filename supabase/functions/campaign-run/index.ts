@@ -5,6 +5,7 @@
 //  - chamada do agendador (header x-cron-key) → inicia campanhas agendadas e continua as em andamento
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { CORS, crmCtx, db, graph, json, recordOutbound, SB_URL, SERVICE_KEY, tokenFor } from "../_shared/wa.ts";
+import { templateComponents } from "../_shared/template.ts";
 
 const BATCH = 120;          // mensagens por execução
 const CONCURRENCY = 8;      // envios simultâneos (bem abaixo do limite de 80/s da Cloud API)
@@ -42,16 +43,7 @@ function fill(value: string, c: any) {
 }
 
 function templatePayload(campaign: any, c: any) {
-  const p = campaign.params ?? {};
-  const components: any[] = [];
-  if (p.header?.type === "image" && p.header.link) {
-    components.push({ type: "header", parameters: [{ type: "image", image: { link: p.header.link } }] });
-  } else if (p.header?.type === "text" && p.header.text) {
-    components.push({ type: "header", parameters: [{ type: "text", text: fill(p.header.text, c) }] });
-  }
-  if (Array.isArray(p.body) && p.body.length) {
-    components.push({ type: "body", parameters: p.body.map((v: string) => ({ type: "text", text: fill(v, c) || "-" })) });
-  }
+  const components = templateComponents(campaign.params, (v) => fill(v, c));
   return {
     messaging_product: "whatsapp", recipient_type: "individual", to: c.wa_id, type: "template",
     template: { name: campaign.template_name, language: { code: campaign.language },

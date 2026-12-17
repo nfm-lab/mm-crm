@@ -6,6 +6,7 @@
 //  - painel: {action:"run_now"} (usuário do painel) processa os vencidos da empresa na hora
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { CORS, crmCtx, db, graph, json, recordOutbound, tokenFor } from "../_shared/wa.ts";
+import { templateComponents, TplParams } from "../_shared/template.ts";
 
 const BATCH = 150;
 const CONCURRENCY = 6;
@@ -15,7 +16,7 @@ const FATAL = [190, 200, 10, 132000, 132001, 132005, 132007, 132015, 132016, 131
 type SeqStep = {
   delay_hours?: number; kind?: "template" | "text"; text?: string;
   template_name?: string; language?: string; category?: string;
-  params?: { header?: { type: "image" | "text"; link?: string; text?: string }; body?: string[] };
+  params?: TplParams;
 };
 
 function fill(value: string, c: any) {
@@ -28,16 +29,7 @@ function fill(value: string, c: any) {
 }
 
 function templatePayload(s: SeqStep, c: any) {
-  const p = s.params ?? {};
-  const components: any[] = [];
-  if (p.header?.type === "image" && p.header.link) {
-    components.push({ type: "header", parameters: [{ type: "image", image: { link: p.header.link } }] });
-  } else if (p.header?.type === "text" && p.header.text) {
-    components.push({ type: "header", parameters: [{ type: "text", text: fill(p.header.text, c) }] });
-  }
-  if (Array.isArray(p.body) && p.body.length) {
-    components.push({ type: "body", parameters: p.body.map((v) => ({ type: "text", text: fill(v, c) || "-" })) });
-  }
+  const components = templateComponents(s.params, (v) => fill(v, c));
   return {
     messaging_product: "whatsapp", recipient_type: "individual", to: c.wa_id, type: "template",
     template: { name: s.template_name, language: { code: s.language || "pt_BR" }, ...(components.length ? { components } : {}) },
