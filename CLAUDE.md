@@ -248,3 +248,20 @@ fallback pela Página + conversations, mesclagem no move, move rodando na conex�
   source="site:<página>". Opcional: recuperação de carrinho só para quem consentiu; integração com Lead Ads.
   NÃO usar "identificação de visitantes" nem tentar obter WhatsApp pelo pixel (o pixel não devolve dados pessoais;
   mensagem sem consentimento viola LGPD e a política do WhatsApp Business e derruba a qualidade do número).
+
+ATUALIZAÇÃO 11/12/2026: a BM Uma Bala foi REATIVADA na Plataforma do WhatsApp Business (resposta do suporte da Meta:
+conta "compliant", restrição revertida; pode ser preciso reverificar/registrar o número de novo). A Meta também subiu
+o limite da BM Uma Bala para 2.000 conversas iniciadas pela empresa em 24h. Qualidade da conta (business-support-home):
+contas de mensagens sem problemas. Próximo: conectar o número da Erica (+55 11 96351-9647) em coexistência pela tela
+Números → "Conectar app Business", escolhendo o portfólio BM Uma Bala. A sincronização de contatos/histórico precisa
+ocorrer em até 24h (o connect_number já dispara). Cuidado com o volume de mensagens repetidas da Erica (foi um dos
+prováveis motivos do bloqueio): usar modelos aprovados e respeitar opt-in/opt-out.
+11/12/2026 — Coexistência do número da Erica ainda bloqueada mesmo com a BM reativada: Embedded Signup abre a lista de
+números (sem a opção "conectar app WhatsApp Business existente") e dá #3441107 "o app desse parceiro ainda não foi
+configurado para conectar números do app WhatsApp Business". Conferido: botão usa featureType
+whatsapp_business_app_onboarding + sessionInfoVersion 3 + version v4; config 1055425900923382 = variação "Cadastro
+incorporado do WhatsApp", permissões só business_management, whatsapp_business_management, whatsapp_business_messaging,
+paid_marketing_messages; webhooks de coexistência assinados. Causa provável (doc da Meta, Embedded Signup overview):
+não dá para onboardar clientes até o app ter ACESSO AVANÇADO aprovado às permissões; com app publicado, só aparecem
+permissões aprovadas. → Destrava com o App Review de whatsapp_business_management/messaging. NÃO verificar o número da
+Erica por SMS/ligação nesse fluxo (migraria o número para só API).
