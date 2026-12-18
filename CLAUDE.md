@@ -273,3 +273,16 @@ paid_marketing_messages; webhooks de coexistência assinados. Causa provável (d
 não dá para onboardar clientes até o app ter ACESSO AVANÇADO aprovado às permissões; com app publicado, só aparecem
 permissões aprovadas. → Destrava com o App Review de whatsapp_business_management/messaging. NÃO verificar o número da
 Erica por SMS/ligação nesse fluxo (migraria o número para só API).
+
+18/12/2026 — Removidos (estavam no banco remoto, sobras da migração multiempresas) os índices únicos
+wa_contacts_wa_id_tmp (wa_id) e calendar_connections_provider_tmp (provider). Eles impediam o mesmo contato em duas
+empresas (a msg do número novo "Loja Uma Bala" +1 555-906-2042, empresa Uma Bala, foi descartada em silêncio porque o
+contato já existia na empresa Qual é o Rolê SP) e cada empresa de conectar a própria agenda. Chaves corretas:
+(company_id, wa_id) e (company_id, provider). Sugestão: o webhook deveria logar o erro de upsert (hoje é silencioso).
+
+## Backlog — módulo "Anúncios" (depois do App Review de WhatsApp/Instagram)
+Cliente conecta a BM pelo Login para Empresas e a agência cria/gerencia campanhas pelo CRM via API de Marketing:
+permissões ads_management, ads_read, business_management (+ leads_retrieval, pages_manage_ads para Lead Ads);
+precisa de acesso avançado à API de Marketing (App Review próprio). Integrar com o funil: lead de anúncio de clique
+para WhatsApp e Lead Ads entrando como contato, custo por lead e venda por anúncio. Até lá, usar acesso de parceiro
+na BM do cliente (Configurações → Parceiros).
